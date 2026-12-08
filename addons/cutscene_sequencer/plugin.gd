@@ -12,6 +12,8 @@ func _enter_tree() -> void:
 	if _panel.has_method("setup"):
 		_panel.setup(self)
 	add_control_to_bottom_panel(_panel, "Sequencer")
+	# Ensure the dock opens at least once so min size / layout are applied.
+	call_deferred("make_bottom_panel_item_visible", _panel)
 
 
 func _exit_tree() -> void:

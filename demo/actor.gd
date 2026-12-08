@@ -1,4 +1,4 @@
 extends ColorRect
-## Demo actor with a beat signal for the signal track.
+## Demo actor; beat is fired by a sequence-level trigger (not a Signals track).
 
 signal beat

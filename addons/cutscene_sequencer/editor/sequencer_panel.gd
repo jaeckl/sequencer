@@ -1,11 +1,26 @@
 @tool
-extends Control
+extends VBoxContainer
 ## Bottom-dock Sequencer: multi-track timeline, scrub, play, markers, bindings.
 
-const TRACK_H := 36
-const HEADER_W := 140
-const PX_PER_SEC_DEFAULT := 80.0
+const IMPORT_DIALOG_SCRIPT := preload("res://addons/cutscene_sequencer/editor/animation_import_dialog.gd")
+
+# Compact Animation-track-like lanes (clips have no tall “content” area).
+const LANE_H_MIN := 28.0
+const LANE_H_MAX := 36.0
+const LANE_PAD_BOTTOM := 8.0
+const HEADER_W := 200
+const INSPECTOR_MIN_W := 200
+const INSPECTOR_MAX_W := 280
+const RULER_H := 24
+const MARKER_ROW_H := 18.0
+const PX_PER_SEC_DEFAULT := 56.0
 const HANDLE_W := 6.0
+const CLIP_INSET := 3.0
+const CLIP_RADIUS := 4
+const HEADER_ICON := 16.0
+const HEADER_BTN_W := 18.0
+const HEADER_BTN_GAP := 2.0
+const SNAP_STEPS := [0.05, 0.1, 0.25, 0.5, 1.0]
 
 signal sequence_changed
 
@@ -14,6 +29,7 @@ var _sequence: SequenceResource
 var _player: SequencePlayer
 
 var _px_per_sec: float = PX_PER_SEC_DEFAULT
+var _lane_h: float = LANE_H_MIN
 var _selected_clip: SequenceClip
 var _selected_marker: SequenceMarker
 var _selected_track: SequenceTrack
@@ -25,12 +41,25 @@ var _drag_origin_start: float = 0.0
 var _drag_origin_length: float = 0.0
 var _drag_origin_time: float = 0.0
 
+# Freeform timeline assists (not Machine-style fixed sections).
+var _show_grid: bool = true
+var _snap_enabled: bool = true
+var _snap_step: float = 0.1
+
 var _seq_path_edit: LineEdit
 var _playhead_label: Label
 var _binding_label: Label
+var _grid_toggle: CheckBox
+var _snap_toggle: CheckBox
+var _snap_step_opt: OptionButton
 var _timeline: Control
+var _timeline_scroll: ScrollContainer
+var _main_split: HSplitContainer
 var _inspector_title: Label
 var _inspector_body: VBoxContainer
+var _clip_style: StyleBoxFlat
+var _clip_handle_style: StyleBoxFlat
+var _import_dialog: ConfirmationDialog
 
 
 func setup(plugin: EditorPlugin) -> void:
@@ -38,28 +67,39 @@ func setup(plugin: EditorPlugin) -> void:
 
 
 func _ready() -> void:
-	custom_minimum_size = Vector2(0, 280)
+	size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	size_flags_vertical = Control.SIZE_EXPAND_FILL
+	custom_minimum_size = Vector2(640, 420)
+	_clip_style = StyleBoxFlat.new()
+	_clip_style.set_corner_radius_all(CLIP_RADIUS)
+	_clip_style.content_margin_left = 2
+	_clip_style.content_margin_right = 2
+	_clip_handle_style = StyleBoxFlat.new()
+	_clip_handle_style.set_corner_radius_all(2)
 	_build_ui()
 	set_process(true)
+	resized.connect(_on_panel_resized)
 	_refresh_inspector()
 	_update_binding_status()
+	call_deferred("_on_panel_resized")
+	call_deferred("_try_load_default_demo")
 
 
 func _build_ui() -> void:
-	var root := VBoxContainer.new()
-	root.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
-	add_child(root)
-
+	# This panel IS the VBox — avoid an anchored child that can end up 0×0 in the bottom dock.
 	var toolbar := HBoxContainer.new()
-	root.add_child(toolbar)
+	toolbar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	add_child(toolbar)
 
 	_add_tb_btn(toolbar, "New", new_sequence)
 	_add_tb_btn(toolbar, "Load", _on_load_pressed)
 	_add_tb_btn(toolbar, "Save", _on_save_pressed)
 	_seq_path_edit = LineEdit.new()
-	_seq_path_edit.placeholder_text = "res://demo/sample_sequence.tres"
+	_seq_path_edit.placeholder_text = "res://path/to/sequence.tres"
+	_seq_path_edit.text = "res://demo/sample_sequence.tres"
 	_seq_path_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_seq_path_edit.custom_minimum_size = Vector2(180, 0)
+	_seq_path_edit.custom_minimum_size = Vector2(220, 0)
+	_seq_path_edit.text_submitted.connect(func(t): load_sequence_path(t.strip_edges()))
 	toolbar.add_child(_seq_path_edit)
 	toolbar.add_child(VSeparator.new())
 	_add_tb_btn(toolbar, "Play", play_from_cursor)
@@ -67,10 +107,32 @@ func _build_ui() -> void:
 	_add_tb_btn(toolbar, "Stop", stop_playback)
 	toolbar.add_child(VSeparator.new())
 	_add_tb_btn(toolbar, "+Track", add_track)
-	_add_tb_btn(toolbar, "+Clip", add_clip_to_selected)
+	_add_tb_btn(toolbar, "Import anim…", open_animation_import)
 	_add_tb_btn(toolbar, "+Marker", add_marker_at_playhead)
 	_add_tb_btn(toolbar, "+Slot", add_binding_slot)
-	_add_tb_btn(toolbar, "Bake stub", bake_selection_stub)
+	toolbar.add_child(VSeparator.new())
+	_grid_toggle = CheckBox.new()
+	_grid_toggle.text = "Grid"
+	_grid_toggle.button_pressed = _show_grid
+	_grid_toggle.tooltip_text = "Show vertical grid lines on the track area"
+	_grid_toggle.toggled.connect(_on_grid_toggled)
+	toolbar.add_child(_grid_toggle)
+	_snap_toggle = CheckBox.new()
+	_snap_toggle.text = "Snap"
+	_snap_toggle.button_pressed = _snap_enabled
+	_snap_toggle.tooltip_text = "Snap clip/marker/scrub times to the grid step"
+	_snap_toggle.toggled.connect(_on_snap_toggled)
+	toolbar.add_child(_snap_toggle)
+	_snap_step_opt = OptionButton.new()
+	_snap_step_opt.tooltip_text = "Snap step (seconds)"
+	for s in SNAP_STEPS:
+		var step := float(s)
+		_snap_step_opt.add_item("%.2f s" % step)
+		_snap_step_opt.set_item_metadata(_snap_step_opt.item_count - 1, step)
+		if is_equal_approx(step, _snap_step):
+			_snap_step_opt.select(_snap_step_opt.item_count - 1)
+	_snap_step_opt.item_selected.connect(_on_snap_step_selected)
+	toolbar.add_child(_snap_step_opt)
 	_playhead_label = Label.new()
 	_playhead_label.text = "t=0.00"
 	toolbar.add_child(_playhead_label)
@@ -78,28 +140,55 @@ func _build_ui() -> void:
 	_binding_label.text = "bindings: —"
 	toolbar.add_child(_binding_label)
 
-	var split := HSplitContainer.new()
-	split.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	root.add_child(split)
+	_import_dialog = IMPORT_DIALOG_SCRIPT.new()
+	if _plugin:
+		_import_dialog.setup_editor(_plugin.get_editor_interface())
+	_import_dialog.import_requested.connect(_on_animation_import)
+	add_child(_import_dialog)
 
-	var scroll := ScrollContainer.new()
-	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	split.add_child(scroll)
+	_main_split = HSplitContainer.new()
+	_main_split.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_main_split.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	# Timeline expands; inspector stays near INSPECTOR_MIN_W (clamped on drag).
+	_main_split.split_offset = 0
+	_main_split.dragged.connect(_on_main_split_dragged)
+	add_child(_main_split)
+	call_deferred("_pin_inspector_width")
+
+	_timeline_scroll = ScrollContainer.new()
+	_timeline_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_timeline_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_timeline_scroll.size_flags_stretch_ratio = 4.0
+	_timeline_scroll.custom_minimum_size = Vector2(320, RULER_H + MARKER_ROW_H + LANE_H_MIN * 2.0)
+	_timeline_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	_timeline_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	var scroll_sb := StyleBoxFlat.new()
+	scroll_sb.bg_color = _theme_color(&"dark_color_1", &"Editor", Color(0.12, 0.13, 0.15))
+	scroll_sb.set_content_margin_all(0)
+	_timeline_scroll.add_theme_stylebox_override(&"panel", scroll_sb)
+	_main_split.add_child(_timeline_scroll)
 
 	_timeline = Control.new()
 	_timeline.mouse_filter = Control.MOUSE_FILTER_STOP
+	# Fill the tracks view: canvas expands to dock height; lanes stay compact.
+	_timeline.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_timeline.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_timeline.draw.connect(_on_timeline_draw)
 	_timeline.gui_input.connect(_on_timeline_gui_input)
-	scroll.add_child(_timeline)
+	_timeline_scroll.add_child(_timeline)
+	_timeline_scroll.resized.connect(_on_panel_resized)
 
 	var inspector := VBoxContainer.new()
-	inspector.custom_minimum_size = Vector2(260, 0)
-	split.add_child(inspector)
+	inspector.custom_minimum_size = Vector2(INSPECTOR_MIN_W, 0)
+	inspector.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	inspector.size_flags_horizontal = Control.SIZE_FILL
+	_main_split.add_child(inspector)
 	_inspector_title = Label.new()
 	_inspector_title.text = "Inspector"
 	inspector.add_child(_inspector_title)
 	var insp_scroll := ScrollContainer.new()
+	insp_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	insp_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	insp_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	inspector.add_child(insp_scroll)
 	_inspector_body = VBoxContainer.new()
@@ -117,7 +206,11 @@ func _add_tb_btn(parent: Control, text: String, cb: Callable) -> void:
 
 
 func _on_load_pressed() -> void:
-	load_sequence_path(_seq_path_edit.text.strip_edges())
+	var path := _seq_path_edit.text.strip_edges()
+	if path.is_empty():
+		path = _seq_path_edit.placeholder_text.strip_edges()
+		_seq_path_edit.text = path
+	load_sequence_path(path)
 
 
 func _on_save_pressed() -> void:
@@ -128,6 +221,100 @@ func _process(_delta: float) -> void:
 	if _player and _player.is_playing():
 		_playhead_label.text = "t=%.2f" % _player.get_playhead()
 		_timeline.queue_redraw()
+
+
+func _on_panel_resized() -> void:
+	_pin_inspector_width()
+	_resize_timeline()
+	if _timeline:
+		_timeline.queue_redraw()
+
+
+func _on_main_split_dragged(offset: int) -> void:
+	_clamp_inspector_split(offset)
+
+
+func _pin_inspector_width() -> void:
+	if _main_split == null:
+		return
+	# Push the separator so the left (timeline) keeps almost all width.
+	var total := _main_split.size.x
+	if total <= 1.0:
+		call_deferred("_pin_inspector_width")
+		return
+	_main_split.split_offset = int(total - INSPECTOR_MIN_W - _main_split.get_theme_constant(&"separation", &"HSplitContainer"))
+
+
+func _clamp_inspector_split(offset: int) -> void:
+	if _main_split == null:
+		return
+	var total := int(_main_split.size.x)
+	if total <= 0:
+		return
+	var sep := _main_split.get_theme_constant(&"separation", &"HSplitContainer")
+	var min_left := 320
+	var max_offset := total - INSPECTOR_MIN_W - sep
+	var min_offset := mini(max_offset, total - INSPECTOR_MAX_W - sep)
+	min_offset = maxi(min_left, min_offset)
+	_main_split.split_offset = clampi(offset, min_offset, max_offset)
+
+
+func _try_load_default_demo() -> void:
+	if _sequence != null or _seq_path_edit == null:
+		return
+	var path := _seq_path_edit.text.strip_edges()
+	if path.is_empty():
+		return
+	if ResourceLoader.exists(path):
+		load_sequence_path(path)
+	# Optional one-shot for automated screenshots (flag file contents: scenes|nodes|anims).
+	if FileAccess.file_exists("/tmp/sequencer_open_import"):
+		var step := FileAccess.get_file_as_string("/tmp/sequencer_open_import").strip_edges()
+		DirAccess.remove_absolute("/tmp/sequencer_open_import")
+		if step.is_empty():
+			step = "scenes"
+		call_deferred("_demo_open_import", step)
+	# Optional: select first clip / marker for polish screenshots.
+	if FileAccess.file_exists("/tmp/sequencer_select_clip"):
+		DirAccess.remove_absolute("/tmp/sequencer_select_clip")
+		call_deferred("_demo_select_first_clip")
+	if FileAccess.file_exists("/tmp/sequencer_select_marker"):
+		DirAccess.remove_absolute("/tmp/sequencer_select_marker")
+		call_deferred("_demo_select_first_marker")
+
+
+func _demo_open_import(step: String) -> void:
+	if _sequence == null:
+		new_sequence()
+	if _import_dialog and _import_dialog.has_method("popup_import_demo"):
+		_import_dialog.popup_import_demo(step)
+	else:
+		open_animation_import()
+
+
+func _demo_select_first_clip() -> void:
+	if _sequence == null:
+		return
+	for t in _sequence.tracks:
+		if t == null:
+			continue
+		for clip in t.clips:
+			if clip:
+				_selected_clip = clip
+				_selected_track = t
+				_selected_marker = null
+				_timeline.queue_redraw()
+				_refresh_inspector()
+				return
+
+
+func _demo_select_first_marker() -> void:
+	if _sequence == null or _sequence.markers.is_empty():
+		return
+	_selected_marker = _sequence.markers[0]
+	_selected_clip = null
+	_timeline.queue_redraw()
+	_refresh_inspector()
 
 
 func set_sequence(seq: SequenceResource) -> void:
@@ -141,6 +328,7 @@ func set_sequence(seq: SequenceResource) -> void:
 	_timeline.queue_redraw()
 	_refresh_inspector()
 	_update_binding_status()
+	call_deferred("_update_binding_status")
 	sequence_changed.emit()
 
 
@@ -169,6 +357,147 @@ func _edited_scene_root() -> Node:
 	return ei.get_edited_scene_root()
 
 
+func _editor_theme() -> Theme:
+	if _plugin:
+		var ei := _plugin.get_editor_interface()
+		if ei:
+			var th: Theme = ei.get_editor_theme()
+			if th:
+				return th
+	return ThemeDB.get_default_theme()
+
+
+func _theme_color(name: StringName, type: StringName = &"Editor", fallback: Color = Color.WHITE) -> Color:
+	var th := _editor_theme()
+	if th and th.has_color(name, type):
+		return th.get_color(name, type)
+	if th and type != &"Editor" and th.has_color(name, &"Editor"):
+		return th.get_color(name, &"Editor")
+	return fallback
+
+
+func _theme_font() -> Font:
+	var th := _editor_theme()
+	if th and th.has_font(&"main", &"EditorFonts"):
+		return th.get_font(&"main", &"EditorFonts")
+	if th and th.has_font(&"font", &"Label"):
+		return th.get_font(&"font", &"Label")
+	return ThemeDB.fallback_font
+
+
+func _theme_font_size(name: StringName = &"main_size", type: StringName = &"EditorFonts", fallback: int = 13) -> int:
+	var th := _editor_theme()
+	if th and th.has_font_size(name, type):
+		return th.get_font_size(name, type)
+	return fallback
+
+
+## Prefer AnimationTimelineEdit theme keys (Godot 4.3+), else Editor fallbacks.
+func _anim_timeline_color(name: StringName, fallback: Color) -> Color:
+	var th := _editor_theme()
+	if th and th.has_color(name, &"AnimationTimelineEdit"):
+		return th.get_color(name, &"AnimationTimelineEdit")
+	return fallback
+
+
+func _anim_timeline_constant(name: StringName, fallback: int) -> int:
+	var th := _editor_theme()
+	if th and th.has_constant(name, &"AnimationTimelineEdit"):
+		return th.get_constant(name, &"AnimationTimelineEdit")
+	return fallback
+
+
+func _anim_timeline_stylebox(name: StringName) -> StyleBox:
+	var th := _editor_theme()
+	if th and th.has_stylebox(name, &"AnimationTimelineEdit"):
+		return th.get_stylebox(name, &"AnimationTimelineEdit")
+	return null
+
+
+func _editor_icon(icon_name: StringName) -> Texture2D:
+	if _plugin == null:
+		return null
+	var ei := _plugin.get_editor_interface()
+	if ei == null:
+		return null
+	var base := ei.get_base_control()
+	if base and base.has_theme_icon(icon_name, &"EditorIcons"):
+		return base.get_theme_icon(icon_name, &"EditorIcons")
+	return null
+
+
+func _class_icon(type_name: String) -> Texture2D:
+	var tex := _editor_icon(StringName(type_name))
+	if tex:
+		return tex
+	return _editor_icon(&"Node")
+
+
+func _track_packed_scene(track: SequenceTrack) -> PackedScene:
+	if track == null:
+		return null
+	for clip in track.clips:
+		if clip and clip.packed_scene:
+			return clip.packed_scene
+	return null
+
+
+## Root display name + class for a PackedScene (via SceneState — no instantiate).
+func _packed_root_info(ps: PackedScene) -> Dictionary:
+	if ps == null:
+		return {"name": "", "type": "Node"}
+	var state := ps.get_state()
+	if state == null or state.get_node_count() <= 0:
+		var fallback := ps.resource_path.get_file().get_basename()
+		if fallback.is_empty():
+			fallback = "Scene"
+		return {"name": fallback, "type": "Node"}
+	return {
+		"name": String(state.get_node_name(0)),
+		"type": String(state.get_node_type(0)),
+	}
+
+
+func _header_solo_rect(y: float, lane_h: float) -> Rect2:
+	var x := HEADER_W - HEADER_BTN_W * 2.0 - HEADER_BTN_GAP - 6.0
+	return Rect2(x, y + (lane_h - HEADER_BTN_W) * 0.5, HEADER_BTN_W, HEADER_BTN_W)
+
+
+func _header_mute_rect(y: float, lane_h: float) -> Rect2:
+	var x := HEADER_W - HEADER_BTN_W - 6.0
+	return Rect2(x, y + (lane_h - HEADER_BTN_W) * 0.5, HEADER_BTN_W, HEADER_BTN_W)
+
+
+func _tracks_top() -> float:
+	return float(RULER_H) + MARKER_ROW_H
+
+
+func _on_grid_toggled(pressed: bool) -> void:
+	_show_grid = pressed
+	if _timeline:
+		_timeline.queue_redraw()
+
+
+func _on_snap_toggled(pressed: bool) -> void:
+	_snap_enabled = pressed
+	if _snap_step_opt:
+		_snap_step_opt.disabled = not pressed
+
+
+func _on_snap_step_selected(idx: int) -> void:
+	var meta = _snap_step_opt.get_item_metadata(idx)
+	if meta != null:
+		_snap_step = maxf(float(meta), 0.01)
+	if _timeline:
+		_timeline.queue_redraw()
+
+
+func _snap_time(t: float) -> float:
+	if not _snap_enabled or _snap_step <= 0.0:
+		return maxf(0.0, t)
+	return maxf(0.0, roundf(t / _snap_step) * _snap_step)
+
+
 func _resize_timeline() -> void:
 	if _timeline == null:
 		return
@@ -177,7 +506,29 @@ func _resize_timeline() -> void:
 	if _sequence:
 		dur = maxf(_sequence.duration, 1.0)
 		tracks = maxi(_sequence.tracks.size(), 1)
-	_timeline.custom_minimum_size = Vector2(HEADER_W + dur * _px_per_sec + 120.0, 24 + tracks * TRACK_H + 40)
+	var content_w := HEADER_W + dur * _px_per_sec + 160.0
+	var avail := Vector2.ZERO
+	if _timeline_scroll:
+		avail = _timeline_scroll.size
+		var panel_sb := _timeline_scroll.get_theme_stylebox(&"panel")
+		if panel_sb:
+			avail -= panel_sb.get_minimum_size()
+	_lane_h = LANE_H_MIN
+	var content_h := _tracks_top() + tracks * _lane_h + LANE_PAD_BOTTOM
+	if avail.x <= 1.0 or avail.y <= 1.0:
+		_timeline.custom_minimum_size = Vector2(content_w, content_h)
+		return
+
+	# Tracks view fills dock height; lane rows stay compact (empty canvas below lanes).
+	var fill_h := maxf(content_h, avail.y)
+	var new_min := Vector2(maxf(content_w, avail.x), fill_h)
+	if new_min != _timeline.custom_minimum_size:
+		_timeline.custom_minimum_size = new_min
+		_timeline_scroll.get_combined_minimum_size()
+		_timeline_scroll.queue_sort()
+	# Keep canvas at least viewport-tall even if min size already matched.
+	if _timeline.size.y < fill_h - 0.5:
+		_timeline.custom_minimum_size = Vector2(new_min.x, fill_h)
 
 
 func new_sequence() -> void:
@@ -185,8 +536,8 @@ func new_sequence() -> void:
 	seq.title = "New Sequence"
 	seq.duration = 5.0
 	var track := SequenceTrack.new()
-	track.name = "Property"
-	track.kind = SequenceTrack.Kind.PROPERTY
+	track.name = "Animation"
+	track.kind = SequenceTrack.Kind.ANIMATION
 	seq.tracks.append(track)
 	set_sequence(seq)
 	_seq_path_edit.text = ""
@@ -248,37 +599,78 @@ func add_track() -> void:
 	if _sequence == null:
 		new_sequence()
 	var t := SequenceTrack.new()
-	t.name = "Track %d" % (_sequence.tracks.size() + 1)
-	t.kind = SequenceTrack.Kind.PROPERTY
+	t.name = "Animation %d" % (_sequence.tracks.size() + 1)
+	t.kind = SequenceTrack.Kind.ANIMATION
 	_sequence.tracks.append(t)
 	_resize_timeline()
 	_timeline.queue_redraw()
 	_mark_dirty()
 
 
-func add_clip_to_selected() -> void:
+func open_animation_import() -> void:
 	if _sequence == null:
-		return
+		new_sequence()
+	var start_path := "res://demo/anim_source.tscn"
+	if not ResourceLoader.exists(start_path):
+		start_path = "res://"
+	_import_dialog.popup_import(start_path if ResourceLoader.exists(start_path) else "")
+
+
+func _on_animation_import(packed_scene: PackedScene, scene_path: String, ap_path: NodePath, animation_name: StringName, length: float) -> void:
+	if _sequence == null:
+		new_sequence()
 	var track := _selected_track
-	if track == null and _sequence.tracks.size() > 0:
-		track = _sequence.tracks[0]
+	if track == null or track.kind != SequenceTrack.Kind.ANIMATION:
+		track = null
+		for t in _sequence.tracks:
+			if t and t.kind == SequenceTrack.Kind.ANIMATION:
+				track = t
+				break
 	if track == null:
-		return
+		track = SequenceTrack.new()
+		track.kind = SequenceTrack.Kind.ANIMATION
+		_sequence.tracks.append(track)
+	_selected_track = track
+	# Header chrome uses PackedScene root name; keep track.name in sync.
+	var root_info := _packed_root_info(packed_scene)
+	var root_name := String(root_info.get("name", ""))
+	if not root_name.is_empty():
+		track.name = root_name
+
 	var clip := SequenceClip.new()
-	clip.id = StringName("clip_%d" % Time.get_ticks_msec())
-	clip.start = _player.get_playhead() if _player else 0.0
-	clip.length = 1.0
-	clip.property_path = "modulate"
-	clip.property_from = Color.WHITE
-	clip.property_to = Color(1, 0.4, 0.2, 1)
-	if _sequence.bindings.size() > 0:
-		clip.binding_slot = _sequence.bindings[0].slot_name
+	clip.id = StringName("anim_%s_%d" % [String(animation_name), Time.get_ticks_msec()])
+	clip.start = _snap_time(_player.get_playhead() if _player else 0.0)
+	clip.length = maxf(length, 0.05)
+	clip.packed_scene = packed_scene
+	clip.animation_name = animation_name
+	clip.target_path = ap_path
+
+	var slot_name := &"anim"
+	var has_slot := false
+	for b in _sequence.bindings:
+		if b and b.slot_name == slot_name:
+			has_slot = true
+			break
+	if not has_slot:
+		var binding := SequenceBinding.new()
+		binding.slot_name = slot_name
+		binding.default_path = NodePath("Actor/AnimationPlayer")
+		binding.required = true
+		_sequence.bindings.append(binding)
+	clip.binding_slot = slot_name
+
 	track.clips.append(clip)
 	_selected_clip = clip
 	_selected_marker = null
+	_sequence.duration = maxf(_sequence.duration, clip.end_time() + 0.5)
+	_resize_timeline()
 	_timeline.queue_redraw()
 	_refresh_inspector()
+	_update_binding_status()
 	_mark_dirty()
+	if _seq_path_edit and _seq_path_edit.text.is_empty():
+		_seq_path_edit.text = "res://demo/sample_sequence.tres"
+	push_warning("Sequencer: imported '%s' from %s (AP %s) — bind slot 'anim' to an AnimationPlayer that has this animation." % [String(animation_name), scene_path, String(ap_path)])
 
 
 func add_marker_at_playhead() -> void:
@@ -286,7 +678,7 @@ func add_marker_at_playhead() -> void:
 		return
 	var m := SequenceMarker.new()
 	m.id = StringName("m_%d" % Time.get_ticks_msec())
-	m.time = _player.get_playhead() if _player else 0.0
+	m.time = _snap_time(_player.get_playhead() if _player else 0.0)
 	m.label = String(m.id)
 	_sequence.markers.append(m)
 	_selected_marker = m
@@ -304,35 +696,6 @@ func add_binding_slot() -> void:
 	_sequence.bindings.append(b)
 	_refresh_inspector()
 	_update_binding_status()
-	_mark_dirty()
-
-
-func bake_selection_stub() -> void:
-	if _sequence == null:
-		return
-	var root := _edited_scene_root()
-	var ap: AnimationPlayer = null
-	if root:
-		ap = _find_first_animation_player(root)
-	if ap == null:
-		push_warning("Sequencer bake: no AnimationPlayer — creating stub clip only")
-	var track := _selected_track
-	if track == null:
-		if _sequence.tracks.is_empty():
-			add_track()
-		track = _sequence.tracks[0]
-	var clip := SequenceClip.new()
-	clip.id = StringName("baked_%d" % Time.get_ticks_msec())
-	clip.start = _player.get_playhead() if _player else 0.0
-	clip.length = 1.0
-	clip.animation_name = &"(bake stub)"
-	if ap and root:
-		clip.target_path = root.get_path_to(ap)
-		track.kind = SequenceTrack.Kind.ANIMATION
-	track.clips.append(clip)
-	_selected_clip = clip
-	_timeline.queue_redraw()
-	_refresh_inspector()
 	_mark_dirty()
 
 
@@ -368,71 +731,360 @@ func _mark_dirty() -> void:
 	sequence_changed.emit()
 
 
+func _kind_accent(kind: SequenceTrack.Kind) -> Color:
+	# Mute NLE blocks from editor dark + accent hint (Resolve/Reaper density, not toy blue).
+	var accent := _theme_color(&"accent_color", &"Editor", Color(0.27, 0.55, 0.95))
+	var panel := _theme_color(&"dark_color_3", &"Editor", Color(0.2, 0.21, 0.23))
+	var base := panel.lightened(0.12).lerp(accent, 0.28)
+	match kind:
+		SequenceTrack.Kind.ANIMATION:
+			return base
+		SequenceTrack.Kind.SCENE:
+			return panel.lightened(0.1).lerp(_theme_color(&"success_color", &"Editor", Color(0.35, 0.75, 0.45)), 0.35)
+		SequenceTrack.Kind.AUDIO:
+			return panel.lightened(0.1).lerp(_theme_color(&"warning_color", &"Editor", Color(0.95, 0.72, 0.25)), 0.35)
+		SequenceTrack.Kind.CAMERA:
+			return base.lerp(accent, 0.15)
+		SequenceTrack.Kind.SIGNAL:
+			return panel.lightened(0.18)
+		SequenceTrack.Kind.PROPERTY:
+			return base.darkened(0.05)
+	return base
+
+
 func _on_timeline_draw() -> void:
 	var c := _timeline
-	c.draw_rect(Rect2(Vector2.ZERO, c.size), Color(0.12, 0.13, 0.15))
+	var font := _theme_font()
+	var font_size := _theme_font_size(&"main_size", &"EditorFonts", 13)
+	var small_size := maxi(font_size - 3, 10)
+	var bg := _theme_color(&"dark_color_2", &"Editor", Color(0.15, 0.16, 0.18))
+	var bg2 := _theme_color(&"dark_color_1", &"Editor", Color(0.12, 0.13, 0.15))
+	var bg3 := _theme_color(&"dark_color_3", &"Editor", Color(0.18, 0.19, 0.21))
+	var font_col := _theme_color(&"font_color", &"Editor", Color(0.875, 0.875, 0.882))
+	var font_dim := _theme_color(&"font_disabled_color", &"Editor", Color(0.55, 0.55, 0.58))
+	var grid := _theme_color(&"contrast_color_1", &"Editor", Color(0.3, 0.3, 0.33)).lerp(bg, 0.55)
+	var accent := _theme_color(&"accent_color", &"Editor", Color(0.27, 0.55, 0.95))
+	var axis := _theme_color(&"accent_color", &"Editor", Color(0.27, 0.55, 0.95))
+	# AnimationTimelineEdit chrome (Godot 4.3 AnimationTrackEditor).
+	var v_pri := _anim_timeline_color(&"v_line_primary_color", font_dim)
+	var v_sec := _anim_timeline_color(&"v_line_secondary_color", grid)
+	var f_pri := _anim_timeline_color(&"font_primary_color", font_col)
+	var f_sec := _anim_timeline_color(&"font_secondary_color", font_dim)
+	var h_line := _anim_timeline_color(&"h_line_color", grid)
+	var v_pri_m := _anim_timeline_constant(&"v_line_primary_margin", 3)
+	var v_sec_m := _anim_timeline_constant(&"v_line_secondary_margin", 6)
+	var v_pri_w := maxi(_anim_timeline_constant(&"v_line_primary_width", 1), 1)
+	var v_sec_w := maxi(_anim_timeline_constant(&"v_line_secondary_width", 1), 1)
+	var text_m := _anim_timeline_constant(&"text_primary_margin", 3)
+
+	c.draw_rect(Rect2(Vector2.ZERO, c.size), bg)
+
+	# Ruler band + available/unavailable time (AnimationTimelineEdit styleboxes).
+	var sb_unavail := _anim_timeline_stylebox(&"time_unavailable")
+	var sb_avail := _anim_timeline_stylebox(&"time_available")
+	var ruler_rect := Rect2(HEADER_W, 0, maxf(c.size.x - HEADER_W, 0), RULER_H)
+	if sb_unavail:
+		c.draw_style_box(sb_unavail, ruler_rect)
+	else:
+		c.draw_rect(ruler_rect, bg3.lerp(bg, 0.2))
 	var dur := _sequence.duration if _sequence else 5.0
-	c.draw_rect(Rect2(HEADER_W, 0, c.size.x - HEADER_W, 22), Color(0.16, 0.17, 0.2))
+	var avail_w := dur * _px_per_sec
+	var avail_rect := Rect2(HEADER_W, 0, avail_w, RULER_H)
+	if sb_avail:
+		c.draw_style_box(sb_avail, avail_rect)
+	else:
+		c.draw_rect(avail_rect, bg3)
+
+	# Adaptive major/minor step like AnimationTimelineEdit (1-2-5 × 10^n).
+	var major_step := 1.0
+	var minor_div := 4
+	var label_w := font.get_string_size("0.00", HORIZONTAL_ALIGNMENT_LEFT, -1, small_size).x + float(text_m) * 2.0
+	while major_step * _px_per_sec < label_w + 8.0:
+		if is_equal_approx(major_step, 1.0):
+			major_step = 2.0
+		elif is_equal_approx(major_step, 2.0):
+			major_step = 5.0
+		else:
+			major_step *= 2.0
+	var minor_step := major_step / float(minor_div)
+	var t_end := maxf(dur, (c.size.x - HEADER_W) / _px_per_sec) + major_step
 	var t := 0.0
-	while t <= dur + 0.001:
+	while t <= t_end + 0.0001:
 		var x := HEADER_W + t * _px_per_sec
-		c.draw_line(Vector2(x, 0), Vector2(x, 22), Color(0.35, 0.35, 0.4))
-		c.draw_string(ThemeDB.fallback_font, Vector2(x + 2, 16), "%.1f" % t, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(0.75, 0.75, 0.8))
-		t += 0.5
+		if x > c.size.x:
+			break
+		var is_major := fposmod(t + 0.0001, major_step) < minor_step * 0.51
+		var margin := float(v_pri_m if is_major else v_sec_m)
+		var lw := float(v_pri_w if is_major else v_sec_w)
+		var lc := v_pri if is_major else v_sec
+		c.draw_line(Vector2(x, margin), Vector2(x, RULER_H - margin), lc, lw)
+		if is_major:
+			var label := "%.1f" % t if major_step < 1.0 else ("%.0f" % t if major_step >= 1.0 and fposmod(t, 1.0) < 0.001 else "%.1f" % t)
+			if major_step >= 1.0 and absf(t - roundf(t)) < 0.001:
+				label = "%d" % int(roundf(t))
+			var ty := (RULER_H - font.get_height(small_size)) * 0.5 + font.get_ascent(small_size)
+			c.draw_string(font, Vector2(x + float(text_m), ty), label, HORIZONTAL_ALIGNMENT_LEFT, -1, small_size, f_pri if is_major else f_sec)
+		t += minor_step
+
+	if h_line.a > 0.01:
+		c.draw_line(Vector2(0, RULER_H), Vector2(c.size.x, RULER_H), h_line, 1.0)
+	else:
+		c.draw_line(Vector2(0, RULER_H), Vector2(c.size.x, RULER_H), grid, 1.0)
+
+	c.draw_rect(Rect2(0, 0, HEADER_W, RULER_H), bg2)
+	var tracks_ty := (RULER_H - font.get_height(small_size)) * 0.5 + font.get_ascent(small_size)
+	c.draw_string(font, Vector2(10, tracks_ty), "Tracks", HORIZONTAL_ALIGNMENT_LEFT, HEADER_W - 16, small_size, f_sec)
+	c.draw_line(Vector2(HEADER_W, 0), Vector2(HEADER_W, c.size.y), grid, 1.0)
+
+	# Marker / section name row under the time ruler (labels live here, not on the ruler).
+	var marker_top := float(RULER_H)
+	var tracks_top := _tracks_top()
+	c.draw_rect(Rect2(0, marker_top, c.size.x, MARKER_ROW_H), bg2.lerp(bg3, 0.35))
+	c.draw_rect(Rect2(0, marker_top, HEADER_W, MARKER_ROW_H), bg2)
+	var marker_lbl_ty := marker_top + (MARKER_ROW_H - font.get_height(small_size)) * 0.5 + font.get_ascent(small_size)
+	c.draw_string(font, Vector2(10, marker_lbl_ty), "Markers", HORIZONTAL_ALIGNMENT_LEFT, HEADER_W - 16, small_size, f_sec)
+	c.draw_line(Vector2(0, tracks_top), Vector2(c.size.x, tracks_top), h_line if h_line.a > 0.01 else grid, 1.0)
 
 	if _sequence == null:
-		c.draw_string(ThemeDB.fallback_font, Vector2(HEADER_W + 8, 48), "New Sequence to begin", HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color(0.7, 0.7, 0.75))
+		c.draw_string(font, Vector2(HEADER_W + 12, tracks_top + 28), "New Sequence to begin", HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, font_dim)
 		return
 
-	for i in _sequence.tracks.size():
-		var track: SequenceTrack = _sequence.tracks[i]
-		var y := 24.0 + i * TRACK_H
-		var bg := Color(0.18, 0.19, 0.22) if i % 2 == 0 else Color(0.15, 0.16, 0.19)
+	var lane_h := _lane_h
+	var lane_count := maxi(_sequence.tracks.size(), 1)
+	for i in lane_count:
+		var y := tracks_top + i * lane_h
+		var lane_bg := bg2 if i % 2 == 0 else bg
+		var track: SequenceTrack = _sequence.tracks[i] if i < _sequence.tracks.size() else null
 		if track and track.muted:
-			bg = bg.darkened(0.25)
-		c.draw_rect(Rect2(0, y, c.size.x, TRACK_H - 2), bg)
-		c.draw_rect(Rect2(0, y, HEADER_W, TRACK_H - 2), Color(0.22, 0.23, 0.27))
-		var label := track.name if track else "?"
-		if track:
-			label += " [%s]" % track.kind_name()
-			if track.solo:
-				label += " S"
-			if track.muted:
-				label += " M"
-		c.draw_string(ThemeDB.fallback_font, Vector2(6, y + 22), label, HORIZONTAL_ALIGNMENT_LEFT, HEADER_W - 10, 12, Color(0.9, 0.9, 0.92))
+			lane_bg = lane_bg.darkened(0.18)
+		c.draw_rect(Rect2(0, y, c.size.x, lane_h), lane_bg)
+		c.draw_line(Vector2(0, y + lane_h), Vector2(c.size.x, y + lane_h), grid, 1.0)
+
+		var header_bg := bg3
+		if track and track == _selected_track:
+			header_bg = header_bg.lerp(accent, 0.14)
+		c.draw_rect(Rect2(0, y, HEADER_W, lane_h), header_bg)
+		c.draw_line(Vector2(HEADER_W, y), Vector2(HEADER_W, y + lane_h), grid, 1.0)
+
 		if track == null:
 			continue
+
+		_draw_track_header(c, track, y, lane_h, font, small_size, font_col, font_dim, accent, bg2)
+
 		for clip in track.clips:
 			if clip:
-				_draw_clip(c, clip, y)
+				_draw_clip(c, clip, track, y, font, small_size)
 
+	var content_bottom := tracks_top + lane_count * lane_h
+	if content_bottom < c.size.y:
+		c.draw_rect(Rect2(0, content_bottom, c.size.x, c.size.y - content_bottom), bg.darkened(0.06))
+		c.draw_line(Vector2(HEADER_W, content_bottom), Vector2(HEADER_W, c.size.y), grid, 1.0)
+
+	# Vertical grid across the full tracks canvas (toggleable).
+	if _show_grid:
+		var grid_step := _snap_step if _snap_enabled else minor_step
+		grid_step = maxf(grid_step, 0.01)
+		# Thin out when zoomed out so lines stay readable.
+		while grid_step * _px_per_sec < 6.0:
+			grid_step *= 2.0
+		var gt := 0.0
+		var grid_end := maxf(dur, (c.size.x - HEADER_W) / _px_per_sec) + grid_step
+		var gcol := v_sec
+		gcol.a = minf(gcol.a, 0.45)
+		while gt <= grid_end + 0.0001:
+			var gx := HEADER_W + gt * _px_per_sec
+			if gx > c.size.x:
+				break
+			c.draw_line(Vector2(gx, tracks_top), Vector2(gx, c.size.y), gcol, 1.0)
+			gt += grid_step
+
+	# Markers: soft track line + flag on ruler + name in marker row.
 	for m in _sequence.markers:
 		if m == null:
 			continue
-		var mx := HEADER_W + m.time * _px_per_sec
-		var col := Color(1.0, 0.85, 0.2) if m != _selected_marker else Color(1.0, 0.5, 0.1)
-		c.draw_line(Vector2(mx, 0), Vector2(mx, c.size.y), col, 2.0)
-		c.draw_string(ThemeDB.fallback_font, Vector2(mx + 3, 36), String(m.id), HORIZONTAL_ALIGNMENT_LEFT, -1, 11, col)
+		_draw_marker(c, m, font, small_size, accent, font_col, bg2)
 
 	var ph := _player.get_playhead() if _player else 0.0
 	var px := HEADER_W + ph * _px_per_sec
-	c.draw_line(Vector2(px, 0), Vector2(px, c.size.y), Color(0.95, 0.35, 0.35), 2.0)
+	c.draw_line(Vector2(px, 0), Vector2(px, c.size.y), axis, 2.0)
+	c.draw_colored_polygon(PackedVector2Array([
+		Vector2(px - 5, 0),
+		Vector2(px + 5, 0),
+		Vector2(px, 8),
+	]), axis)
 
 
-func _draw_clip(c: Control, clip: SequenceClip, y: float) -> void:
+func _draw_track_header(
+	c: Control,
+	track: SequenceTrack,
+	y: float,
+	lane_h: float,
+	font: Font,
+	font_size: int,
+	font_col: Color,
+	font_dim: Color,
+	accent: Color,
+	btn_bg: Color
+) -> void:
+	# Chrome: [root icon] [root/track name] …… [S] [M]
+	var ps := _track_packed_scene(track)
+	var label := track.name
+	var icon: Texture2D = null
+	if ps:
+		var info := _packed_root_info(ps)
+		label = String(info.get("name", track.name))
+		if label.is_empty():
+			label = track.name
+		icon = _class_icon(String(info.get("type", "Node")))
+	else:
+		icon = _editor_icon(StringName(track.kind_name().capitalize()))
+		if icon == null:
+			match track.kind:
+				SequenceTrack.Kind.ANIMATION:
+					icon = _editor_icon(&"Animation")
+				SequenceTrack.Kind.SIGNAL:
+					icon = _editor_icon(&"Signal")
+				_:
+					icon = _editor_icon(&"Node")
+
+	var text_x := 8.0
+	if icon:
+		var iy := y + (lane_h - HEADER_ICON) * 0.5
+		c.draw_texture_rect(icon, Rect2(6.0, iy, HEADER_ICON, HEADER_ICON), false)
+		text_x = 6.0 + HEADER_ICON + 6.0
+
+	var solo_r := _header_solo_rect(y, lane_h)
+	var mute_r := _header_mute_rect(y, lane_h)
+	var label_max := maxf(solo_r.position.x - text_x - 6.0, 24.0)
+	var baseline := _centered_baseline(font, font_size, y, lane_h)
+	c.draw_string(font, Vector2(text_x, baseline), label, HORIZONTAL_ALIGNMENT_LEFT, label_max, font_size, font_col)
+
+	_draw_header_btn(c, solo_r, "S", track.solo, _theme_color(&"warning_color", &"Editor", Color(0.95, 0.72, 0.25)), font_dim, btn_bg, font, font_size)
+	_draw_header_btn(c, mute_r, "M", track.muted, accent, font_dim, btn_bg, font, font_size)
+
+
+func _draw_header_btn(
+	c: Control,
+	rect: Rect2,
+	glyph: String,
+	active: bool,
+	active_col: Color,
+	idle_col: Color,
+	bg: Color,
+	font: Font,
+	font_size: int
+) -> void:
+	var fill := bg.lightened(0.08) if active else bg.darkened(0.05)
+	var border := active_col if active else idle_col
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = fill
+	sb.set_border_width_all(1)
+	sb.border_color = border
+	sb.set_corner_radius_all(3)
+	c.draw_style_box(sb, rect)
+	var col := active_col if active else idle_col
+	var bx := _centered_baseline(font, font_size, rect.position.y, rect.size.y)
+	var tw := font.get_string_size(glyph, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x
+	c.draw_string(font, Vector2(rect.position.x + (rect.size.x - tw) * 0.5, bx), glyph, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, col)
+
+
+func _draw_marker(c: Control, m: SequenceMarker, font: Font, font_size: int, accent: Color, font_col: Color, bg: Color) -> void:
+	var mx := HEADER_W + m.time * _px_per_sec
+	var selected_m := m == _selected_marker
+	var tracks_top := _tracks_top()
+	# Soft track overlay (Godot Animation marker_color.a ≈ 0.2).
+	var line_col := accent if selected_m else _theme_color(&"font_color", &"Editor", Color(0.75, 0.75, 0.78))
+	line_col.a = 0.35 if selected_m else 0.18
+	c.draw_line(Vector2(mx, tracks_top), Vector2(mx, c.size.y), line_col, 1.0)
+	# Ruler flag only (names live in the marker row below).
+	var flag := accent if selected_m else _theme_color(&"font_color", &"Editor", Color(0.8, 0.8, 0.82))
+	flag.a = 1.0 if selected_m else 0.85
+	c.draw_colored_polygon(PackedVector2Array([
+		Vector2(mx - 4, 1),
+		Vector2(mx + 4, 1),
+		Vector2(mx, 8),
+	]), flag)
+	c.draw_line(Vector2(mx, 8), Vector2(mx, RULER_H - 1), flag, 1.0)
+	# Name in dedicated marker row.
+	var mlabel := m.label if not m.label.is_empty() else String(m.id)
+	var ty := float(RULER_H) + (MARKER_ROW_H - font.get_height(font_size)) * 0.5 + font.get_ascent(font_size)
+	var outline := bg
+	outline.a = 0.9
+	for ox in [-1, 0, 1]:
+		for oy in [-1, 0, 1]:
+			if ox == 0 and oy == 0:
+				continue
+			c.draw_string(font, Vector2(mx + 4 + ox, ty + oy), mlabel, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, outline)
+	c.draw_string(font, Vector2(mx + 4, ty), mlabel, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, font_col if selected_m else flag)
+	# Tick from ruler into marker row.
+	c.draw_line(Vector2(mx, RULER_H), Vector2(mx, tracks_top), flag, 1.0)
+
+
+func _draw_clip(c: Control, clip: SequenceClip, track: SequenceTrack, y: float, font: Font, font_size: int) -> void:
+	# NLE/DAW-style block: soft bevel + shadow + edge grips (Premiere/Resolve/Reaper vibe, editor theme).
 	var x := HEADER_W + clip.start * _px_per_sec
-	var w := maxf(clip.length * _px_per_sec, 8.0)
+	var w := maxf(clip.length * _px_per_sec, HANDLE_W * 2.0 + 18.0)
+	var h := _lane_h - CLIP_INSET * 2.0
+	var rect := Rect2(x, y + CLIP_INSET, w, h)
 	var selected := clip == _selected_clip
-	var col := Color(0.25, 0.55, 0.85, 0.9) if selected else Color(0.2, 0.45, 0.7, 0.85)
-	c.draw_rect(Rect2(x, y + 4, w, TRACK_H - 10), col)
-	c.draw_rect(Rect2(x, y + 4, HANDLE_W, TRACK_H - 10), Color(0.9, 0.9, 1.0, 0.8))
-	c.draw_rect(Rect2(x + w - HANDLE_W, y + 4, HANDLE_W, TRACK_H - 10), Color(0.9, 0.9, 1.0, 0.8))
+	var base := _kind_accent(track.kind)
+	var fill := base.lightened(0.06) if selected else base
+	fill.a = 0.95 if selected else 0.88
+	if track.muted:
+		fill = fill.darkened(0.32)
+		fill.a = 0.5
+
+	_clip_style.bg_color = fill
+	var border := _theme_color(&"accent_color", &"Editor", base)
+	if selected:
+		_clip_style.border_color = border.lightened(0.25)
+		_clip_style.set_border_width_all(1)
+		_clip_style.shadow_size = 3
+		_clip_style.shadow_color = Color(0, 0, 0, 0.45)
+		_clip_style.shadow_offset = Vector2(0, 1)
+	else:
+		_clip_style.border_color = fill.darkened(0.35)
+		_clip_style.set_border_width_all(1)
+		_clip_style.shadow_size = 1
+		_clip_style.shadow_color = Color(0, 0, 0, 0.28)
+		_clip_style.shadow_offset = Vector2(0, 1)
+	c.draw_style_box(_clip_style, rect)
+
+	# Soft bevel: top highlight / bottom shade (not twin toy handle bars).
+	var hi := Color(1, 1, 1, 0.18 if selected else 0.10)
+	var lo := Color(0, 0, 0, 0.28 if selected else 0.18)
+	if track.muted:
+		hi.a *= 0.4
+		lo.a *= 0.4
+	c.draw_line(Vector2(rect.position.x + 1, rect.position.y + 1), Vector2(rect.end.x - 1, rect.position.y + 1), hi, 1.0)
+	c.draw_line(Vector2(rect.position.x + 1, rect.end.y - 1), Vector2(rect.end.x - 1, rect.end.y - 1), lo, 1.0)
+
+	# Edge grips only when selected (avoid twin “toy” bars when idle).
+	if selected and not track.muted:
+		var grip := _theme_color(&"font_color", &"Editor", Color(0.9, 0.9, 0.92))
+		grip.a = 0.28
+		var gy0 := rect.position.y + 4.0
+		var gy1 := rect.end.y - 4.0
+		c.draw_line(Vector2(rect.position.x + 3.0, gy0), Vector2(rect.position.x + 3.0, gy1), grip, 1.0)
+		c.draw_line(Vector2(rect.end.x - 3.0, gy0), Vector2(rect.end.x - 3.0, gy1), grip, 1.0)
+
 	var text := String(clip.id)
-	if not clip.property_path.is_empty():
-		text = clip.property_path
-	elif not String(clip.animation_name).is_empty():
+	if not String(clip.animation_name).is_empty():
 		text = String(clip.animation_name)
-	c.draw_string(ThemeDB.fallback_font, Vector2(x + HANDLE_W + 2, y + 22), text, HORIZONTAL_ALIGNMENT_LEFT, w - HANDLE_W * 2 - 4, 11, Color.WHITE)
+	elif not String(clip.signal_name).is_empty():
+		text = String(clip.signal_name)
+	elif not clip.property_path.is_empty():
+		text = clip.property_path
+
+	var text_col := _theme_color(&"font_color", &"Editor", Color.WHITE)
+	if track.muted:
+		text_col = _theme_color(&"font_disabled_color", &"Editor", text_col.darkened(0.3))
+	var text_w := maxf(rect.size.x - HANDLE_W * 2.0 - 6.0, 8.0)
+	c.draw_string(font, Vector2(rect.position.x + HANDLE_W + 2.0, _centered_baseline(font, font_size, rect.position.y, rect.size.y)), text, HORIZONTAL_ALIGNMENT_LEFT, text_w, font_size, text_col)
+
+
+func _centered_baseline(font: Font, font_size: int, top: float, height: float) -> float:
+	return top + (height - font.get_height(font_size)) * 0.5 + font.get_ascent(font_size)
 
 
 func _on_timeline_gui_input(event: InputEvent) -> void:
@@ -461,13 +1113,16 @@ func _on_timeline_gui_input(event: InputEvent) -> void:
 func _on_press(pos: Vector2) -> void:
 	if _sequence == null:
 		return
-	if pos.x < HEADER_W and pos.y >= 24.0:
-		var ti := int((pos.y - 24.0) / TRACK_H)
+	var tracks_top := _tracks_top()
+	if pos.x < HEADER_W and pos.y >= tracks_top:
+		var ti := int((pos.y - tracks_top) / _lane_h)
 		if ti >= 0 and ti < _sequence.tracks.size():
 			_selected_track = _sequence.tracks[ti]
-			if pos.x < 40:
+			var solo_r := _header_solo_rect(tracks_top + ti * _lane_h, _lane_h)
+			var mute_r := _header_mute_rect(tracks_top + ti * _lane_h, _lane_h)
+			if mute_r.has_point(pos):
 				_selected_track.muted = not _selected_track.muted
-			elif pos.x < 80:
+			elif solo_r.has_point(pos):
 				_selected_track.solo = not _selected_track.solo
 			_timeline.queue_redraw()
 			_refresh_inspector()
@@ -477,7 +1132,9 @@ func _on_press(pos: Vector2) -> void:
 		if m == null:
 			continue
 		var mx := HEADER_W + m.time * _px_per_sec
-		if absf(pos.x - mx) <= 6.0:
+		# Hit ruler flag, marker-row label band, or soft track line.
+		var in_marker_band := pos.y >= 0.0 and pos.y <= tracks_top + 2.0
+		if absf(pos.x - mx) <= 6.0 and (in_marker_band or pos.y >= tracks_top):
 			_selected_marker = m
 			_selected_clip = null
 			_drag_mode = "marker"
@@ -490,8 +1147,8 @@ func _on_press(pos: Vector2) -> void:
 
 	for i in _sequence.tracks.size():
 		var track: SequenceTrack = _sequence.tracks[i]
-		var y := 24.0 + i * TRACK_H
-		if pos.y < y or pos.y > y + TRACK_H:
+		var y := tracks_top + i * _lane_h
+		if pos.y < y or pos.y > y + _lane_h:
 			continue
 		_selected_track = track
 		if track == null:
@@ -500,7 +1157,7 @@ func _on_press(pos: Vector2) -> void:
 			if clip == null:
 				continue
 			var x := HEADER_W + clip.start * _px_per_sec
-			var w := maxf(clip.length * _px_per_sec, 8.0)
+			var w := maxf(clip.length * _px_per_sec, HANDLE_W * 2.0 + 12.0)
 			if pos.x < x or pos.x > x + w:
 				continue
 			_selected_clip = clip
@@ -534,14 +1191,14 @@ func _on_drag(pos: Vector2) -> void:
 		"clip_move":
 			if _drag_clip:
 				var dt := (pos.x - _drag_origin_x) / _px_per_sec
-				_drag_clip.start = maxf(0.0, _drag_origin_start + dt)
+				_drag_clip.start = _snap_time(maxf(0.0, _drag_origin_start + dt))
 				_timeline.queue_redraw()
 				_refresh_inspector()
 				_mark_dirty()
 		"clip_left":
 			if _drag_clip:
 				var dt := (pos.x - _drag_origin_x) / _px_per_sec
-				var new_start := maxf(0.0, _drag_origin_start + dt)
+				var new_start := _snap_time(maxf(0.0, _drag_origin_start + dt))
 				var end_t := _drag_origin_start + _drag_origin_length
 				_drag_clip.start = minf(new_start, end_t - 0.05)
 				_drag_clip.length = end_t - _drag_clip.start
@@ -551,14 +1208,15 @@ func _on_drag(pos: Vector2) -> void:
 		"clip_right":
 			if _drag_clip:
 				var dt := (pos.x - _drag_origin_x) / _px_per_sec
-				_drag_clip.length = maxf(0.05, _drag_origin_length + dt)
+				var end_t := _snap_time(maxf(0.05, _drag_origin_start + _drag_origin_length + dt))
+				_drag_clip.length = maxf(0.05, end_t - _drag_clip.start)
 				_timeline.queue_redraw()
 				_refresh_inspector()
 				_mark_dirty()
 		"marker":
 			if _drag_marker:
 				var dt := (pos.x - _drag_origin_x) / _px_per_sec
-				_drag_marker.time = maxf(0.0, _drag_origin_time + dt)
+				_drag_marker.time = _snap_time(maxf(0.0, _drag_origin_time + dt))
 				_timeline.queue_redraw()
 				_refresh_inspector()
 				_mark_dirty()
@@ -566,7 +1224,7 @@ func _on_drag(pos: Vector2) -> void:
 
 func _scrub_to(x: float) -> void:
 	_ensure_player()
-	var t := maxf(0.0, (x - HEADER_W) / _px_per_sec)
+	var t := _snap_time(maxf(0.0, (x - HEADER_W) / _px_per_sec))
 	if _sequence:
 		t = minf(t, _sequence.duration)
 	_reattach_player_to_scene()
@@ -591,11 +1249,23 @@ func _refresh_inspector() -> void:
 		_add_insp_float("length", _selected_clip.length, func(v): _selected_clip.length = v)
 		_add_insp_float("rate", _selected_clip.rate, func(v): _selected_clip.rate = v)
 		_add_insp_line("binding_slot", String(_selected_clip.binding_slot), func(v): _selected_clip.binding_slot = StringName(v))
-		_add_insp_line("target_path", String(_selected_clip.target_path), func(v): _selected_clip.target_path = NodePath(v))
-		_add_insp_line("property_path", _selected_clip.property_path, func(v): _selected_clip.property_path = v)
 		_add_insp_line("animation_name", String(_selected_clip.animation_name), func(v): _selected_clip.animation_name = StringName(v))
+		_add_insp_line("ap_path", String(_selected_clip.target_path), func(v): _selected_clip.target_path = NodePath(v))
+		var scene_path := ""
+		if _selected_clip.packed_scene:
+			scene_path = _selected_clip.packed_scene.resource_path
+		_add_insp_line("packed_scene", scene_path, func(v):
+			if ResourceLoader.exists(v):
+				var res := load(v)
+				if res is PackedScene:
+					_selected_clip.packed_scene = res
+		)
 		_add_insp_line("signal_name", String(_selected_clip.signal_name), func(v): _selected_clip.signal_name = StringName(v))
 		_add_wait_button(_selected_clip)
+		var reimport := Button.new()
+		reimport.text = "Import anim…"
+		reimport.pressed.connect(open_animation_import)
+		_inspector_body.add_child(reimport)
 	elif _selected_marker:
 		_inspector_title.text = "Marker"
 		_add_insp_line("id", String(_selected_marker.id), func(v): _selected_marker.id = StringName(v))
@@ -673,11 +1343,24 @@ func _add_insp_track_kind(track: SequenceTrack) -> void:
 	lab.text = "kind"
 	lab.custom_minimum_size = Vector2(100, 0)
 	var opt := OptionButton.new()
-	for k in ["animation", "scene", "audio", "camera", "signal", "property"]:
-		opt.add_item(k)
-	opt.select(int(track.kind))
+	# V1 authoring kinds first; property kept as legacy stub only.
+	var kinds: Array = [
+		["animation", SequenceTrack.Kind.ANIMATION],
+		["scene", SequenceTrack.Kind.SCENE],
+		["audio", SequenceTrack.Kind.AUDIO],
+		["camera", SequenceTrack.Kind.CAMERA],
+		["signal", SequenceTrack.Kind.SIGNAL],
+		["property (legacy)", SequenceTrack.Kind.PROPERTY],
+	]
+	var select_i := 0
+	for i in kinds.size():
+		opt.add_item(kinds[i][0])
+		opt.set_item_metadata(i, kinds[i][1])
+		if kinds[i][1] == track.kind:
+			select_i = i
+	opt.select(select_i)
 	opt.item_selected.connect(func(i):
-		track.kind = i as SequenceTrack.Kind
+		track.kind = opt.get_item_metadata(i) as SequenceTrack.Kind
 		_mark_dirty()
 		_timeline.queue_redraw()
 	)
@@ -741,21 +1424,25 @@ func _update_binding_status() -> void:
 		return
 	if _sequence == null:
 		_binding_label.text = "bindings: —"
-		_binding_label.modulate = Color.WHITE
+		_binding_label.remove_theme_color_override(&"font_color")
+		return
+	var root := _edited_scene_root()
+	if root == null:
+		_binding_label.text = "bindings: (open a scene)"
+		_binding_label.add_theme_color_override(&"font_color", _theme_color(&"font_disabled_color", &"Editor", Color(0.6, 0.6, 0.65)))
 		return
 	var missing := PackedStringArray()
-	var root := _edited_scene_root()
 	for b in _sequence.bindings:
 		if b == null or not b.required:
 			continue
 		var ok := false
-		if root and not b.default_path.is_empty():
+		if not b.default_path.is_empty():
 			ok = root.get_node_or_null(b.default_path) != null
 		if not ok:
 			missing.append(String(b.slot_name))
 	if missing.is_empty():
 		_binding_label.text = "bindings: ok (%d)" % _sequence.bindings.size()
-		_binding_label.modulate = Color(0.5, 0.9, 0.5)
+		_binding_label.add_theme_color_override(&"font_color", _theme_color(&"success_color", &"Editor", Color(0.45, 0.85, 0.5)))
 	else:
 		_binding_label.text = "missing: %s" % ", ".join(missing)
-		_binding_label.modulate = Color(1.0, 0.45, 0.35)
+		_binding_label.add_theme_color_override(&"font_color", _theme_color(&"error_color", &"Editor", Color(0.95, 0.4, 0.35)))
