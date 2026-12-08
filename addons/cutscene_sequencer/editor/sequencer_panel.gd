@@ -198,7 +198,7 @@ func load_sequence_path(path: String) -> void:
 		return
 	var res := load(path)
 	if res is SequenceResource:
-		set_sequence(res.duplicate(true) if false else res)
+		set_sequence(res)
 		_seq_path_edit.text = path
 	else:
 		push_warning("Sequencer: not a SequenceResource: %s" % path)

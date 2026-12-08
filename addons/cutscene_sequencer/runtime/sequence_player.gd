@@ -133,12 +133,12 @@ func seek(time: float, fire_events: bool = false) -> void:
 
 
 func seek_preview(time: float) -> void:
-	## Scrub while stopped: temporarily evaluate clips at `time`.
-	var resume := _playing
-	_playing = true
-	seek(time, true)
-	if not resume:
-		_playing = false
+	## Scrub while stopped: evaluate active clips at `time` without firing waits/triggers.
+	if sequence == null:
+		return
+	_playhead = clampf(time, 0.0, maxf(sequence.duration, 0.0))
+	playhead_changed.emit(_playhead)
+	_sync_clips_visual_only()
 
 
 func resolve_path(path: NodePath) -> Node:
