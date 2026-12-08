@@ -17,6 +17,17 @@ signal binding_missing(slot: StringName)
 		sequence = value
 		_rebuild_cache()
 
+## Optional named library (AnimationLibrary analogue). When set with current_sequence, drives `sequence`.
+@export var sequence_library: SequenceLibrary:
+	set(value):
+		sequence_library = value
+		_apply_library_current()
+
+@export var current_sequence: StringName = &"":
+	set(value):
+		current_sequence = value
+		_apply_library_current()
+
 ## Optional overrides: slot_name (StringName) → NodePath or Node.
 @export var binding_overrides: Dictionary = {}
 
@@ -46,9 +57,25 @@ const MAX_GOTO_HOPS := 8
 
 
 func _ready() -> void:
+	_apply_library_current()
 	_rebuild_cache()
 	if autoplay and not Engine.is_editor_hint():
 		play()
+
+
+func _apply_library_current() -> void:
+	if sequence_library == null:
+		return
+	if String(current_sequence).is_empty():
+		var names := sequence_library.list_names()
+		if names.is_empty():
+			return
+		current_sequence = StringName(names[0])
+		return
+	if sequence_library.has_sequence(current_sequence):
+		var next := sequence_library.get_sequence(current_sequence)
+		if next != sequence:
+			sequence = next
 
 
 func _process(delta: float) -> void:

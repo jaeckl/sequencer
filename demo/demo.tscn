@@ -3,6 +3,7 @@
 [ext_resource type="Script" path="res://demo/demo.gd" id="1_demo"]
 [ext_resource type="Script" path="res://demo/actor.gd" id="2_actor"]
 [ext_resource type="Script" path="res://addons/cutscene_sequencer/runtime/sequence_player.gd" id="3_player"]
+[ext_resource type="Resource" path="res://demo/sample_sequence_library.tres" id="4_seqlib"]
 
 [sub_resource type="Animation" id="Anim_pulse"]
 resource_name = "pulse"
@@ -75,3 +76,5 @@ text = "Enter = replay · Esc = stop"
 
 [node name="SequencePlayer" type="Node" parent="."]
 script = ExtResource("3_player")
+sequence_library = ExtResource("4_seqlib")
+current_sequence = &"Demo Pulse"
