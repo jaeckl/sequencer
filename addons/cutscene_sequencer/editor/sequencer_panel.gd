@@ -22,6 +22,16 @@ const HEADER_BTN_W := 18.0
 const HEADER_BTN_GAP := 2.0
 const SNAP_STEPS := [0.05, 0.1, 0.25, 0.5, 1.0]
 
+# Toolbar PopupMenu ids (AnimationPlayerEditor / AnimationTrackEditor style).
+const MENU_SEQ_NEW := 1
+const MENU_SEQ_LOAD := 2
+const MENU_SEQ_SAVE := 3
+const MENU_ADD_TRACK := 10
+const MENU_ADD_MARKER := 11
+const MENU_ADD_SLOT := 12
+const MENU_ADD_IMPORT := 13
+const MENU_SNAP_STEP_BASE := 100
+
 signal sequence_changed
 
 var _plugin: EditorPlugin
@@ -49,9 +59,15 @@ var _snap_step: float = 0.1
 var _seq_path_edit: LineEdit
 var _playhead_label: Label
 var _binding_label: Label
-var _grid_toggle: CheckBox
-var _snap_toggle: CheckBox
-var _snap_step_opt: OptionButton
+var _btn_play: Button
+var _btn_pause: Button
+var _btn_stop: Button
+var _btn_import: Button
+var _grid_toggle: Button
+var _snap_toggle: Button
+var _menu_sequence: MenuButton
+var _menu_add: MenuButton
+var _menu_snap: MenuButton
 var _timeline: Control
 var _timeline_scroll: ScrollContainer
 var _main_split: HSplitContainer
@@ -85,60 +101,90 @@ func _ready() -> void:
 	call_deferred("_try_load_default_demo")
 
 
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_THEME_CHANGED:
+		_refresh_toolbar_icons()
+
+
 func _build_ui() -> void:
 	# This panel IS the VBox — avoid an anchored child that can end up 0×0 in the bottom dock.
 	var toolbar := HBoxContainer.new()
 	toolbar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	toolbar.add_theme_constant_override(&"separation", 2)
 	add_child(toolbar)
 
-	_add_tb_btn(toolbar, "New", new_sequence)
-	_add_tb_btn(toolbar, "Load", _on_load_pressed)
-	_add_tb_btn(toolbar, "Save", _on_save_pressed)
+	# Transport — AnimationPlayerEditor FlatButton icons.
+	_btn_play = _add_tb_icon_btn(toolbar, &"Play", "Play from playhead", play_from_cursor)
+	_btn_pause = _add_tb_icon_btn(toolbar, &"Pause", "Pause / resume", toggle_pause)
+	_btn_stop = _add_tb_icon_btn(toolbar, &"Stop", "Stop playback", stop_playback)
+	toolbar.add_child(VSeparator.new())
+
+	# Sequence file menu — AnimationPlayerEditor "Animation" MenuButton pattern.
+	_menu_sequence = MenuButton.new()
+	_menu_sequence.text = "Sequence"
+	_menu_sequence.flat = false
+	_menu_sequence.tooltip_text = "Sequence file tools"
+	var seq_popup := _menu_sequence.get_popup()
+	seq_popup.add_icon_item(_editor_icon(&"New"), "New", MENU_SEQ_NEW)
+	seq_popup.add_icon_item(_editor_icon(&"Load"), "Load", MENU_SEQ_LOAD)
+	seq_popup.add_icon_item(_editor_icon(&"Save"), "Save", MENU_SEQ_SAVE)
+	seq_popup.id_pressed.connect(_on_sequence_menu)
+	toolbar.add_child(_menu_sequence)
+
 	_seq_path_edit = LineEdit.new()
 	_seq_path_edit.placeholder_text = "res://path/to/sequence.tres"
 	_seq_path_edit.text = "res://demo/sample_sequence.tres"
 	_seq_path_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_seq_path_edit.custom_minimum_size = Vector2(220, 0)
+	_seq_path_edit.custom_minimum_size = Vector2(180, 0)
+	_seq_path_edit.tooltip_text = "Sequence resource path"
 	_seq_path_edit.text_submitted.connect(func(t): load_sequence_path(t.strip_edges()))
 	toolbar.add_child(_seq_path_edit)
 	toolbar.add_child(VSeparator.new())
-	_add_tb_btn(toolbar, "Play", play_from_cursor)
-	_add_tb_btn(toolbar, "Pause", toggle_pause)
-	_add_tb_btn(toolbar, "Stop", stop_playback)
+
+	# Add / import — AnimationTimelineEdit "Add Track" MenuButton + icon import.
+	_menu_add = MenuButton.new()
+	_menu_add.flat = true
+	_menu_add.tooltip_text = "Add track, marker, or binding slot"
+	var add_popup := _menu_add.get_popup()
+	add_popup.add_icon_item(_editor_icon(&"Add"), "Add Track", MENU_ADD_TRACK)
+	add_popup.add_icon_item(_editor_icon(&"Key"), "Add Marker", MENU_ADD_MARKER)
+	add_popup.add_icon_item(_editor_icon(&"Groups"), "Add Binding Slot", MENU_ADD_SLOT)
+	add_popup.add_separator()
+	add_popup.add_icon_item(_editor_icon(&"Animation"), "Import Animation…", MENU_ADD_IMPORT)
+	add_popup.id_pressed.connect(_on_add_menu)
+	toolbar.add_child(_menu_add)
+
+	_btn_import = _add_tb_icon_btn(toolbar, &"Animation", "Import animation clip from PackedScene", open_animation_import)
 	toolbar.add_child(VSeparator.new())
-	_add_tb_btn(toolbar, "+Track", add_track)
-	_add_tb_btn(toolbar, "Import anim…", open_animation_import)
-	_add_tb_btn(toolbar, "+Marker", add_marker_at_playhead)
-	_add_tb_btn(toolbar, "+Slot", add_binding_slot)
-	toolbar.add_child(VSeparator.new())
-	_grid_toggle = CheckBox.new()
-	_grid_toggle.text = "Grid"
+
+	# Grid / Snap — AnimationTrackEditor snap toggle + options menu (onion-style).
+	_grid_toggle = _add_tb_icon_btn(toolbar, &"Grid", "Show vertical grid lines", Callable())
+	_grid_toggle.toggle_mode = true
 	_grid_toggle.button_pressed = _show_grid
-	_grid_toggle.tooltip_text = "Show vertical grid lines on the track area"
 	_grid_toggle.toggled.connect(_on_grid_toggled)
-	toolbar.add_child(_grid_toggle)
-	_snap_toggle = CheckBox.new()
-	_snap_toggle.text = "Snap"
+
+	_snap_toggle = _add_tb_icon_btn(toolbar, &"Snap", "Snap clip / marker / scrub times", Callable())
+	_snap_toggle.toggle_mode = true
 	_snap_toggle.button_pressed = _snap_enabled
-	_snap_toggle.tooltip_text = "Snap clip/marker/scrub times to the grid step"
 	_snap_toggle.toggled.connect(_on_snap_toggled)
-	toolbar.add_child(_snap_toggle)
-	_snap_step_opt = OptionButton.new()
-	_snap_step_opt.tooltip_text = "Snap step (seconds)"
-	for s in SNAP_STEPS:
-		var step := float(s)
-		_snap_step_opt.add_item("%.2f s" % step)
-		_snap_step_opt.set_item_metadata(_snap_step_opt.item_count - 1, step)
-		if is_equal_approx(step, _snap_step):
-			_snap_step_opt.select(_snap_step_opt.item_count - 1)
-	_snap_step_opt.item_selected.connect(_on_snap_step_selected)
-	toolbar.add_child(_snap_step_opt)
+
+	_menu_snap = MenuButton.new()
+	_menu_snap.flat = false
+	_menu_snap.theme_type_variation = &"FlatMenuButton"
+	_menu_snap.tooltip_text = "Snap step"
+	_rebuild_snap_menu()
+	_menu_snap.get_popup().id_pressed.connect(_on_snap_menu)
+	toolbar.add_child(_menu_snap)
+
 	_playhead_label = Label.new()
 	_playhead_label.text = "t=0.00"
+	_playhead_label.tooltip_text = "Playhead time (seconds)"
 	toolbar.add_child(_playhead_label)
 	_binding_label = Label.new()
 	_binding_label.text = "bindings: —"
 	toolbar.add_child(_binding_label)
+
+	call_deferred("_refresh_toolbar_icons")
 
 	_import_dialog = IMPORT_DIALOG_SCRIPT.new()
 	if _plugin:
@@ -198,11 +244,145 @@ func _build_ui() -> void:
 	_resize_timeline()
 
 
-func _add_tb_btn(parent: Control, text: String, cb: Callable) -> void:
+func _add_tb_icon_btn(parent: Control, icon_name: StringName, tip: String, cb: Callable) -> Button:
 	var b := Button.new()
-	b.text = text
-	b.pressed.connect(cb)
+	b.flat = true
+	b.theme_type_variation = &"FlatButton"
+	b.focus_mode = Control.FOCUS_NONE
+	b.tooltip_text = tip
+	var tex := _editor_icon(icon_name)
+	if tex:
+		b.icon = tex
+	else:
+		b.text = String(icon_name)
+	if cb.is_valid():
+		b.pressed.connect(cb)
 	parent.add_child(b)
+	return b
+
+
+func _refresh_toolbar_icons() -> void:
+	_set_btn_icon(_btn_play, &"Play")
+	_set_btn_icon(_btn_pause, &"Pause")
+	_set_btn_icon(_btn_stop, &"Stop")
+	_set_btn_icon(_btn_import, &"Animation")
+	_set_btn_icon(_grid_toggle, &"Grid", [&"EditorGrid", &"TileSet"])
+	_set_btn_icon(_snap_toggle, &"Snap")
+	if _menu_add:
+		_set_menu_button_icon(_menu_add, &"Add")
+	if _menu_snap:
+		_set_menu_button_icon(_menu_snap, &"GuiTabMenuHl", [&"GuiTabMenu", &"ArrowDown"])
+	if _menu_sequence:
+		var sp := _menu_sequence.get_popup()
+		_set_popup_icon(sp, MENU_SEQ_NEW, &"New", [&"Document"])
+		_set_popup_icon(sp, MENU_SEQ_LOAD, &"Load")
+		_set_popup_icon(sp, MENU_SEQ_SAVE, &"Save")
+	if _menu_add:
+		var ap := _menu_add.get_popup()
+		_set_popup_icon(ap, MENU_ADD_TRACK, &"Add")
+		_set_popup_icon(ap, MENU_ADD_MARKER, &"Key", [&"Keyframe", &"Marker"])
+		_set_popup_icon(ap, MENU_ADD_SLOT, &"Groups", [&"Slot", &"Node"])
+		_set_popup_icon(ap, MENU_ADD_IMPORT, &"Animation")
+	_rebuild_snap_menu()
+
+
+func _set_btn_icon(b: Button, primary: StringName, fallbacks: Array = []) -> void:
+	if b == null:
+		return
+	var tex := _editor_icon(primary)
+	if tex == null:
+		for fb in fallbacks:
+			tex = _editor_icon(fb)
+			if tex:
+				break
+	if tex:
+		b.icon = tex
+		b.text = ""
+
+
+func _set_menu_button_icon(mb: MenuButton, primary: StringName, fallbacks: Array = []) -> void:
+	if mb == null:
+		return
+	var tex := _editor_icon(primary)
+	if tex == null:
+		for fb in fallbacks:
+			tex = _editor_icon(fb)
+			if tex:
+				break
+	if tex:
+		mb.icon = tex
+
+
+func _set_popup_icon(popup: PopupMenu, id: int, primary: StringName, fallbacks: Array = []) -> void:
+	if popup == null:
+		return
+	var idx := popup.get_item_index(id)
+	if idx < 0:
+		return
+	var tex := _editor_icon(primary)
+	if tex == null:
+		for fb in fallbacks:
+			tex = _editor_icon(fb)
+			if tex:
+				break
+	if tex:
+		popup.set_item_icon(idx, tex)
+
+
+func _rebuild_snap_menu() -> void:
+	if _menu_snap == null:
+		return
+	var popup := _menu_snap.get_popup()
+	popup.clear()
+	popup.add_separator("Snap step")
+	for i in SNAP_STEPS.size():
+		var step := float(SNAP_STEPS[i])
+		var id := MENU_SNAP_STEP_BASE + i
+		popup.add_radio_check_item("%.2f s" % step, id)
+		popup.set_item_metadata(popup.get_item_index(id), step)
+		if is_equal_approx(step, _snap_step):
+			popup.set_item_checked(popup.get_item_index(id), true)
+	_menu_snap.disabled = not _snap_enabled
+
+
+func _on_sequence_menu(id: int) -> void:
+	match id:
+		MENU_SEQ_NEW:
+			new_sequence()
+		MENU_SEQ_LOAD:
+			_on_load_pressed()
+		MENU_SEQ_SAVE:
+			_on_save_pressed()
+
+
+func _on_add_menu(id: int) -> void:
+	match id:
+		MENU_ADD_TRACK:
+			add_track()
+		MENU_ADD_MARKER:
+			add_marker_at_playhead()
+		MENU_ADD_SLOT:
+			add_binding_slot()
+		MENU_ADD_IMPORT:
+			open_animation_import()
+
+
+func _on_snap_menu(id: int) -> void:
+	if id < MENU_SNAP_STEP_BASE:
+		return
+	var popup := _menu_snap.get_popup()
+	var idx := popup.get_item_index(id)
+	if idx < 0:
+		return
+	var meta = popup.get_item_metadata(idx)
+	if meta == null:
+		return
+	_snap_step = maxf(float(meta), 0.01)
+	for i in popup.item_count:
+		if popup.is_item_radio_checkable(i):
+			popup.set_item_checked(i, popup.get_item_id(i) == id)
+	if _timeline:
+		_timeline.queue_redraw()
 
 
 func _on_load_pressed() -> void:
@@ -480,14 +660,8 @@ func _on_grid_toggled(pressed: bool) -> void:
 
 func _on_snap_toggled(pressed: bool) -> void:
 	_snap_enabled = pressed
-	if _snap_step_opt:
-		_snap_step_opt.disabled = not pressed
-
-
-func _on_snap_step_selected(idx: int) -> void:
-	var meta = _snap_step_opt.get_item_metadata(idx)
-	if meta != null:
-		_snap_step = maxf(float(meta), 0.01)
+	if _menu_snap:
+		_menu_snap.disabled = not pressed
 	if _timeline:
 		_timeline.queue_redraw()
 
