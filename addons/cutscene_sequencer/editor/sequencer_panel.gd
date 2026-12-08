@@ -21,6 +21,18 @@ const HEADER_ICON := 16.0
 const HEADER_BTN_W := 18.0
 const HEADER_BTN_GAP := 2.0
 const SNAP_STEPS := [0.05, 0.1, 0.25, 0.5, 1.0]
+const DEFAULT_LIBRARY_PATH := "res://demo/sample_sequence_library.tres"
+
+# Toolbar PopupMenu ids (AnimationPlayerEditor / AnimationTrackEditor style).
+const MENU_SEQ_NEW := 1
+const MENU_SEQ_LOAD_LIBRARY := 2
+const MENU_SEQ_SAVE_LIBRARY := 3
+const MENU_SEQ_ADD_FROM_FILE := 4
+const MENU_ADD_TRACK := 10
+const MENU_ADD_MARKER := 11
+const MENU_ADD_SLOT := 12
+const MENU_ADD_IMPORT := 13
+const MENU_SNAP_STEP_BASE := 100
 
 signal sequence_changed
 
@@ -46,12 +58,22 @@ var _show_grid: bool = true
 var _snap_enabled: bool = true
 var _snap_step: float = 0.1
 
-var _seq_path_edit: LineEdit
+var _library: SequenceLibrary
+var _library_path: String = DEFAULT_LIBRARY_PATH
+var _current_seq_name: StringName = &""
+var _seq_picker: OptionButton
 var _playhead_label: Label
 var _binding_label: Label
-var _grid_toggle: CheckBox
-var _snap_toggle: CheckBox
-var _snap_step_opt: OptionButton
+var _btn_play: Button
+var _btn_pause: Button
+var _btn_stop: Button
+var _btn_import: Button
+var _grid_toggle: Button
+var _snap_toggle: Button
+var _menu_sequence: MenuButton
+var _menu_add: MenuButton
+var _menu_snap: MenuButton
+var _library_file_dialog: EditorFileDialog
 var _timeline: Control
 var _timeline_scroll: ScrollContainer
 var _main_split: HSplitContainer
@@ -60,6 +82,7 @@ var _inspector_body: VBoxContainer
 var _clip_style: StyleBoxFlat
 var _clip_handle_style: StyleBoxFlat
 var _import_dialog: ConfirmationDialog
+var _suppress_picker_signal: bool = false
 
 
 func setup(plugin: EditorPlugin) -> void:
@@ -85,60 +108,93 @@ func _ready() -> void:
 	call_deferred("_try_load_default_demo")
 
 
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_THEME_CHANGED:
+		_refresh_toolbar_icons()
+
+
 func _build_ui() -> void:
 	# This panel IS the VBox — avoid an anchored child that can end up 0×0 in the bottom dock.
 	var toolbar := HBoxContainer.new()
 	toolbar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	toolbar.add_theme_constant_override(&"separation", 2)
 	add_child(toolbar)
 
-	_add_tb_btn(toolbar, "New", new_sequence)
-	_add_tb_btn(toolbar, "Load", _on_load_pressed)
-	_add_tb_btn(toolbar, "Save", _on_save_pressed)
-	_seq_path_edit = LineEdit.new()
-	_seq_path_edit.placeholder_text = "res://path/to/sequence.tres"
-	_seq_path_edit.text = "res://demo/sample_sequence.tres"
-	_seq_path_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_seq_path_edit.custom_minimum_size = Vector2(220, 0)
-	_seq_path_edit.text_submitted.connect(func(t): load_sequence_path(t.strip_edges()))
-	toolbar.add_child(_seq_path_edit)
+	# Transport — AnimationPlayerEditor FlatButton icons.
+	_btn_play = _add_tb_icon_btn(toolbar, &"Play", "Play from playhead", play_from_cursor)
+	_btn_pause = _add_tb_icon_btn(toolbar, &"Pause", "Pause / resume", toggle_pause)
+	_btn_stop = _add_tb_icon_btn(toolbar, &"Stop", "Stop playback", stop_playback)
 	toolbar.add_child(VSeparator.new())
-	_add_tb_btn(toolbar, "Play", play_from_cursor)
-	_add_tb_btn(toolbar, "Pause", toggle_pause)
-	_add_tb_btn(toolbar, "Stop", stop_playback)
+
+	# Sequence tools + named picker — AnimationPlayerEditor MenuButton + OptionButton list.
+	_menu_sequence = MenuButton.new()
+	_menu_sequence.text = "Sequence"
+	_menu_sequence.flat = false
+	_menu_sequence.tooltip_text = "Sequence library tools"
+	var seq_popup := _menu_sequence.get_popup()
+	seq_popup.add_icon_item(_editor_icon(&"New"), "New Sequence", MENU_SEQ_NEW)
+	seq_popup.add_separator()
+	seq_popup.add_icon_item(_editor_icon(&"Load"), "Open Library…", MENU_SEQ_LOAD_LIBRARY)
+	seq_popup.add_icon_item(_editor_icon(&"Save"), "Save Library", MENU_SEQ_SAVE_LIBRARY)
+	seq_popup.add_separator()
+	seq_popup.add_icon_item(_editor_icon(&"Add"), "Add Sequence from File…", MENU_SEQ_ADD_FROM_FILE)
+	seq_popup.id_pressed.connect(_on_sequence_menu)
+	toolbar.add_child(_menu_sequence)
+
+	_seq_picker = OptionButton.new()
+	_seq_picker.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_seq_picker.custom_minimum_size = Vector2(160, 0)
+	_seq_picker.clip_text = true
+	_seq_picker.fit_to_longest_item = false
+	_seq_picker.tooltip_text = "Sequences in the active SequenceLibrary"
+	_seq_picker.item_selected.connect(_on_sequence_picked)
+	toolbar.add_child(_seq_picker)
 	toolbar.add_child(VSeparator.new())
-	_add_tb_btn(toolbar, "+Track", add_track)
-	_add_tb_btn(toolbar, "Import anim…", open_animation_import)
-	_add_tb_btn(toolbar, "+Marker", add_marker_at_playhead)
-	_add_tb_btn(toolbar, "+Slot", add_binding_slot)
+
+	# Add / import — AnimationTimelineEdit "Add Track" MenuButton + icon import.
+	_menu_add = MenuButton.new()
+	_menu_add.flat = true
+	_menu_add.tooltip_text = "Add track, marker, or binding slot"
+	var add_popup := _menu_add.get_popup()
+	add_popup.add_icon_item(_editor_icon(&"Add"), "Add Track", MENU_ADD_TRACK)
+	add_popup.add_icon_item(_editor_icon(&"Key"), "Add Marker", MENU_ADD_MARKER)
+	add_popup.add_icon_item(_editor_icon(&"Groups"), "Add Binding Slot", MENU_ADD_SLOT)
+	add_popup.add_separator()
+	add_popup.add_icon_item(_editor_icon(&"Animation"), "Import Animation…", MENU_ADD_IMPORT)
+	add_popup.id_pressed.connect(_on_add_menu)
+	toolbar.add_child(_menu_add)
+
+	_btn_import = _add_tb_icon_btn(toolbar, &"Animation", "Import animation clip from PackedScene", open_animation_import)
 	toolbar.add_child(VSeparator.new())
-	_grid_toggle = CheckBox.new()
-	_grid_toggle.text = "Grid"
+
+	# Grid / Snap — AnimationTrackEditor snap toggle + options menu (onion-style).
+	_grid_toggle = _add_tb_icon_btn(toolbar, &"Grid", "Show vertical grid lines", Callable())
+	_grid_toggle.toggle_mode = true
 	_grid_toggle.button_pressed = _show_grid
-	_grid_toggle.tooltip_text = "Show vertical grid lines on the track area"
 	_grid_toggle.toggled.connect(_on_grid_toggled)
-	toolbar.add_child(_grid_toggle)
-	_snap_toggle = CheckBox.new()
-	_snap_toggle.text = "Snap"
+
+	_snap_toggle = _add_tb_icon_btn(toolbar, &"Snap", "Snap clip / marker / scrub times", Callable())
+	_snap_toggle.toggle_mode = true
 	_snap_toggle.button_pressed = _snap_enabled
-	_snap_toggle.tooltip_text = "Snap clip/marker/scrub times to the grid step"
 	_snap_toggle.toggled.connect(_on_snap_toggled)
-	toolbar.add_child(_snap_toggle)
-	_snap_step_opt = OptionButton.new()
-	_snap_step_opt.tooltip_text = "Snap step (seconds)"
-	for s in SNAP_STEPS:
-		var step := float(s)
-		_snap_step_opt.add_item("%.2f s" % step)
-		_snap_step_opt.set_item_metadata(_snap_step_opt.item_count - 1, step)
-		if is_equal_approx(step, _snap_step):
-			_snap_step_opt.select(_snap_step_opt.item_count - 1)
-	_snap_step_opt.item_selected.connect(_on_snap_step_selected)
-	toolbar.add_child(_snap_step_opt)
+
+	_menu_snap = MenuButton.new()
+	_menu_snap.flat = false
+	_menu_snap.theme_type_variation = &"FlatMenuButton"
+	_menu_snap.tooltip_text = "Snap step"
+	_rebuild_snap_menu()
+	_menu_snap.get_popup().id_pressed.connect(_on_snap_menu)
+	toolbar.add_child(_menu_snap)
+
 	_playhead_label = Label.new()
 	_playhead_label.text = "t=0.00"
+	_playhead_label.tooltip_text = "Playhead time (seconds)"
 	toolbar.add_child(_playhead_label)
 	_binding_label = Label.new()
 	_binding_label.text = "bindings: —"
 	toolbar.add_child(_binding_label)
+
+	call_deferred("_refresh_toolbar_icons")
 
 	_import_dialog = IMPORT_DIALOG_SCRIPT.new()
 	if _plugin:
@@ -198,23 +254,189 @@ func _build_ui() -> void:
 	_resize_timeline()
 
 
-func _add_tb_btn(parent: Control, text: String, cb: Callable) -> void:
+func _add_tb_icon_btn(parent: Control, icon_name: StringName, tip: String, cb: Callable) -> Button:
 	var b := Button.new()
-	b.text = text
-	b.pressed.connect(cb)
+	b.flat = true
+	b.theme_type_variation = &"FlatButton"
+	b.focus_mode = Control.FOCUS_NONE
+	b.tooltip_text = tip
+	var tex := _editor_icon(icon_name)
+	if tex:
+		b.icon = tex
+	else:
+		b.text = String(icon_name)
+	if cb.is_valid():
+		b.pressed.connect(cb)
 	parent.add_child(b)
+	return b
 
 
-func _on_load_pressed() -> void:
-	var path := _seq_path_edit.text.strip_edges()
-	if path.is_empty():
-		path = _seq_path_edit.placeholder_text.strip_edges()
-		_seq_path_edit.text = path
-	load_sequence_path(path)
+func _refresh_toolbar_icons() -> void:
+	_set_btn_icon(_btn_play, &"Play")
+	_set_btn_icon(_btn_pause, &"Pause")
+	_set_btn_icon(_btn_stop, &"Stop")
+	_set_btn_icon(_btn_import, &"Animation")
+	_set_btn_icon(_grid_toggle, &"Grid", [&"EditorGrid", &"TileSet"])
+	_set_btn_icon(_snap_toggle, &"Snap")
+	if _menu_add:
+		_set_menu_button_icon(_menu_add, &"Add")
+	if _menu_snap:
+		_set_menu_button_icon(_menu_snap, &"GuiTabMenuHl", [&"GuiTabMenu", &"ArrowDown"])
+	if _menu_sequence:
+		var sp := _menu_sequence.get_popup()
+		_set_popup_icon(sp, MENU_SEQ_NEW, &"New", [&"Document"])
+		_set_popup_icon(sp, MENU_SEQ_LOAD_LIBRARY, &"Load")
+		_set_popup_icon(sp, MENU_SEQ_SAVE_LIBRARY, &"Save")
+		_set_popup_icon(sp, MENU_SEQ_ADD_FROM_FILE, &"Add")
+	if _menu_add:
+		var ap := _menu_add.get_popup()
+		_set_popup_icon(ap, MENU_ADD_TRACK, &"Add")
+		_set_popup_icon(ap, MENU_ADD_MARKER, &"Key", [&"Keyframe", &"Marker"])
+		_set_popup_icon(ap, MENU_ADD_SLOT, &"Groups", [&"Slot", &"Node"])
+		_set_popup_icon(ap, MENU_ADD_IMPORT, &"Animation")
+	_rebuild_snap_menu()
 
 
-func _on_save_pressed() -> void:
-	save_sequence_path(_seq_path_edit.text.strip_edges())
+func _set_btn_icon(b: Button, primary: StringName, fallbacks: Array = []) -> void:
+	if b == null:
+		return
+	var tex := _editor_icon(primary)
+	if tex == null:
+		for fb in fallbacks:
+			tex = _editor_icon(fb)
+			if tex:
+				break
+	if tex:
+		b.icon = tex
+		b.text = ""
+
+
+func _set_menu_button_icon(mb: MenuButton, primary: StringName, fallbacks: Array = []) -> void:
+	if mb == null:
+		return
+	var tex := _editor_icon(primary)
+	if tex == null:
+		for fb in fallbacks:
+			tex = _editor_icon(fb)
+			if tex:
+				break
+	if tex:
+		mb.icon = tex
+
+
+func _set_popup_icon(popup: PopupMenu, id: int, primary: StringName, fallbacks: Array = []) -> void:
+	if popup == null:
+		return
+	var idx := popup.get_item_index(id)
+	if idx < 0:
+		return
+	var tex := _editor_icon(primary)
+	if tex == null:
+		for fb in fallbacks:
+			tex = _editor_icon(fb)
+			if tex:
+				break
+	if tex:
+		popup.set_item_icon(idx, tex)
+
+
+func _rebuild_snap_menu() -> void:
+	if _menu_snap == null:
+		return
+	var popup := _menu_snap.get_popup()
+	popup.clear()
+	popup.add_separator("Snap step")
+	for i in SNAP_STEPS.size():
+		var step := float(SNAP_STEPS[i])
+		var id := MENU_SNAP_STEP_BASE + i
+		popup.add_radio_check_item("%.2f s" % step, id)
+		popup.set_item_metadata(popup.get_item_index(id), step)
+		if is_equal_approx(step, _snap_step):
+			popup.set_item_checked(popup.get_item_index(id), true)
+	_menu_snap.disabled = not _snap_enabled
+
+
+func _on_sequence_menu(id: int) -> void:
+	match id:
+		MENU_SEQ_NEW:
+			new_sequence()
+		MENU_SEQ_LOAD_LIBRARY:
+			_popup_library_file_dialog(false)
+		MENU_SEQ_SAVE_LIBRARY:
+			save_library()
+		MENU_SEQ_ADD_FROM_FILE:
+			_popup_library_file_dialog(true)
+
+
+func _on_add_menu(id: int) -> void:
+	match id:
+		MENU_ADD_TRACK:
+			add_track()
+		MENU_ADD_MARKER:
+			add_marker_at_playhead()
+		MENU_ADD_SLOT:
+			add_binding_slot()
+		MENU_ADD_IMPORT:
+			open_animation_import()
+
+
+func _on_snap_menu(id: int) -> void:
+	if id < MENU_SNAP_STEP_BASE:
+		return
+	var popup := _menu_snap.get_popup()
+	var idx := popup.get_item_index(id)
+	if idx < 0:
+		return
+	var meta = popup.get_item_metadata(idx)
+	if meta == null:
+		return
+	_snap_step = maxf(float(meta), 0.01)
+	for i in popup.item_count:
+		if popup.is_item_radio_checkable(i):
+			popup.set_item_checked(i, popup.get_item_id(i) == id)
+	if _timeline:
+		_timeline.queue_redraw()
+
+
+func _on_sequence_picked(idx: int) -> void:
+	if _suppress_picker_signal or _library == null or _seq_picker == null:
+		return
+	if idx < 0 or idx >= _seq_picker.item_count:
+		return
+	var seq_name := StringName(_seq_picker.get_item_text(idx))
+	_select_library_sequence(seq_name)
+
+
+func _popup_library_file_dialog(add_sequence_only: bool) -> void:
+	_ensure_library_file_dialog()
+	_library_file_dialog.set_meta(&"add_sequence_only", add_sequence_only)
+	if add_sequence_only:
+		_library_file_dialog.title = "Add Sequence Resource"
+		_library_file_dialog.clear_filters()
+		_library_file_dialog.add_filter("*.tres,*.res", "Sequence Resource")
+	else:
+		_library_file_dialog.title = "Open Sequence Library"
+		_library_file_dialog.clear_filters()
+		_library_file_dialog.add_filter("*.tres,*.res", "Sequence Library / Sequence")
+	_library_file_dialog.popup_centered_ratio(0.5)
+
+
+func _ensure_library_file_dialog() -> void:
+	if _library_file_dialog and is_instance_valid(_library_file_dialog):
+		return
+	_library_file_dialog = EditorFileDialog.new()
+	_library_file_dialog.file_mode = EditorFileDialog.FILE_MODE_OPEN_FILE
+	_library_file_dialog.access = EditorFileDialog.ACCESS_RESOURCES
+	_library_file_dialog.file_selected.connect(_on_library_file_selected)
+	add_child(_library_file_dialog)
+
+
+func _on_library_file_selected(path: String) -> void:
+	var add_only := bool(_library_file_dialog.get_meta(&"add_sequence_only", false)) if _library_file_dialog else false
+	if add_only:
+		_add_sequence_resource_path(path)
+	else:
+		load_library_path(path)
 
 
 func _process(_delta: float) -> void:
@@ -260,13 +482,15 @@ func _clamp_inspector_split(offset: int) -> void:
 
 
 func _try_load_default_demo() -> void:
-	if _sequence != null or _seq_path_edit == null:
+	if _sequence != null:
 		return
-	var path := _seq_path_edit.text.strip_edges()
-	if path.is_empty():
-		return
-	if ResourceLoader.exists(path):
-		load_sequence_path(path)
+	# Prefer SequencePlayer.library from the edited scene; else demo library.
+	if not _try_bind_scene_library():
+		if ResourceLoader.exists(DEFAULT_LIBRARY_PATH):
+			load_library_path(DEFAULT_LIBRARY_PATH)
+		elif ResourceLoader.exists("res://demo/sample_sequence.tres"):
+			_ensure_library()
+			_add_sequence_resource_path("res://demo/sample_sequence.tres")
 	# Optional one-shot for automated screenshots (flag file contents: scenes|nodes|anims).
 	if FileAccess.file_exists("/tmp/sequencer_open_import"):
 		var step := FileAccess.get_file_as_string("/tmp/sequencer_open_import").strip_edges()
@@ -324,6 +548,9 @@ func set_sequence(seq: SequenceResource) -> void:
 	_ensure_player()
 	if _player:
 		_player.sequence = _sequence
+		if _library:
+			_player.sequence_library = _library
+			_player.current_sequence = _current_seq_name
 	_resize_timeline()
 	_timeline.queue_redraw()
 	_refresh_inspector()
@@ -334,6 +561,98 @@ func set_sequence(seq: SequenceResource) -> void:
 
 func get_sequence() -> SequenceResource:
 	return _sequence
+
+
+func _ensure_library() -> void:
+	if _library == null:
+		_library = SequenceLibrary.new()
+
+
+func _unique_library_name(base: String) -> String:
+	_ensure_library()
+	var key := base if not base.is_empty() else "Sequence"
+	if not _library.has_sequence(StringName(key)):
+		return key
+	var i := 2
+	while _library.has_sequence(StringName("%s %d" % [base, i])):
+		i += 1
+	return "%s %d" % [base, i]
+
+
+func _try_bind_scene_library() -> bool:
+	var root := _edited_scene_root()
+	if root == null:
+		return false
+	var player := _find_sequence_player(root)
+	if player == null or player.sequence_library == null:
+		return false
+	_library = player.sequence_library
+	_library_path = player.sequence_library.resource_path if not player.sequence_library.resource_path.is_empty() else _library_path
+	var pick := player.current_sequence
+	if String(pick).is_empty():
+		var names := _library.list_names()
+		pick = StringName(names[0]) if not names.is_empty() else &""
+	_refresh_sequence_picker(pick)
+	if not String(pick).is_empty():
+		_select_library_sequence(pick)
+	return _sequence != null
+
+
+func _find_sequence_player(n: Node) -> SequencePlayer:
+	if n is SequencePlayer:
+		return n
+	for c in n.get_children():
+		var found := _find_sequence_player(c)
+		if found:
+			return found
+	return null
+
+
+func _add_sequence_resource_path(path: String) -> void:
+	if path.is_empty() or not ResourceLoader.exists(path):
+		push_warning("Sequencer: path not found: %s" % path)
+		return
+	var res := load(path)
+	if not (res is SequenceResource):
+		push_warning("Sequencer: not a SequenceResource: %s" % path)
+		return
+	var seq := res as SequenceResource
+	_ensure_library()
+	var key: String = seq.title if not seq.title.is_empty() else path.get_file().get_basename()
+	if _library.has_sequence(StringName(key)) and _library.get_sequence(StringName(key)) != seq:
+		key = _unique_library_name(key)
+	_library.add_sequence(StringName(key), seq)
+	_refresh_sequence_picker(StringName(key))
+	_select_library_sequence(StringName(key))
+
+
+func _refresh_sequence_picker(select_name: StringName = &"") -> void:
+	if _seq_picker == null:
+		return
+	_suppress_picker_signal = true
+	_seq_picker.clear()
+	if _library == null:
+		_suppress_picker_signal = false
+		return
+	var names := _library.list_names()
+	var select_idx := 0
+	for i in names.size():
+		_seq_picker.add_item(names[i])
+		if String(select_name) == names[i] or (String(select_name).is_empty() and String(_current_seq_name) == names[i]):
+			select_idx = i
+	if _seq_picker.item_count > 0:
+		_seq_picker.select(select_idx)
+	_suppress_picker_signal = false
+
+
+func _select_library_sequence(seq_name: StringName) -> void:
+	_ensure_library()
+	if not _library.has_sequence(seq_name):
+		return
+	_current_seq_name = seq_name
+	var seq := _library.get_sequence(seq_name)
+	set_sequence(seq)
+	_refresh_sequence_picker(seq_name)
 
 
 func _ensure_player() -> void:
@@ -480,14 +799,8 @@ func _on_grid_toggled(pressed: bool) -> void:
 
 func _on_snap_toggled(pressed: bool) -> void:
 	_snap_enabled = pressed
-	if _snap_step_opt:
-		_snap_step_opt.disabled = not pressed
-
-
-func _on_snap_step_selected(idx: int) -> void:
-	var meta = _snap_step_opt.get_item_metadata(idx)
-	if meta != null:
-		_snap_step = maxf(float(meta), 0.01)
+	if _menu_snap:
+		_menu_snap.disabled = not pressed
 	if _timeline:
 		_timeline.queue_redraw()
 
@@ -532,6 +845,7 @@ func _resize_timeline() -> void:
 
 
 func new_sequence() -> void:
+	_ensure_library()
 	var seq := SequenceResource.new()
 	seq.title = "New Sequence"
 	seq.duration = 5.0
@@ -539,36 +853,66 @@ func new_sequence() -> void:
 	track.name = "Animation"
 	track.kind = SequenceTrack.Kind.ANIMATION
 	seq.tracks.append(track)
-	set_sequence(seq)
-	_seq_path_edit.text = ""
+	var name := _unique_library_name(seq.title)
+	seq.title = name
+	_library.add_sequence(StringName(name), seq)
+	_refresh_sequence_picker(StringName(name))
+	_select_library_sequence(StringName(name))
 
 
-func load_sequence_path(path: String) -> void:
+func load_library_path(path: String) -> void:
 	if path.is_empty() or not ResourceLoader.exists(path):
 		push_warning("Sequencer: path not found: %s" % path)
 		return
 	var res := load(path)
+	if res is SequenceLibrary:
+		_library = res
+		_library_path = path
+		var names := _library.list_names()
+		var pick := StringName(names[0]) if not names.is_empty() else &""
+		_refresh_sequence_picker(pick)
+		if not String(pick).is_empty():
+			_select_library_sequence(pick)
+		return
 	if res is SequenceResource:
-		set_sequence(res)
-		_seq_path_edit.text = path
+		# Opening a lone sequence: seed / join the active library (Animation-style name list).
+		var seq := res as SequenceResource
+		_ensure_library()
+		var key: String = seq.title if not seq.title.is_empty() else path.get_file().get_basename()
+		_library.add_sequence(StringName(key), seq)
+		_refresh_sequence_picker(StringName(key))
+		_select_library_sequence(StringName(key))
+		return
+	push_warning("Sequencer: not a SequenceLibrary or SequenceResource: %s" % path)
+
+
+func save_library(path: String = "") -> void:
+	_ensure_library()
+	if _sequence:
+		_sequence.ensure_clip_ids()
+		if not String(_current_seq_name).is_empty():
+			_library.add_sequence(_current_seq_name, _sequence)
+	if path.is_empty():
+		path = _library_path
+	if path.is_empty():
+		path = DEFAULT_LIBRARY_PATH
+	var err := ResourceSaver.save(_library, path)
+	if err != OK:
+		push_warning("Sequencer: library save failed (%s)" % err)
 	else:
-		push_warning("Sequencer: not a SequenceResource: %s" % path)
+		_library_path = path
+
+
+## Legacy helper: load a SequenceResource path into the library and select it.
+func load_sequence_path(path: String) -> void:
+	_add_sequence_resource_path(path)
 
 
 func save_sequence_path(path: String) -> void:
-	if _sequence == null:
-		return
-	if path.is_empty():
-		path = _seq_path_edit.text
-	if path.is_empty():
-		push_warning("Sequencer: set a .tres path to save")
-		return
-	_sequence.ensure_clip_ids()
-	var err := ResourceSaver.save(_sequence, path)
-	if err != OK:
-		push_warning("Sequencer: save failed (%s)" % err)
-	else:
-		_seq_path_edit.text = path
+	# Keep API: save current sequence into library file (path ignored unless library empty).
+	if not path.is_empty():
+		_library_path = path
+	save_library(_library_path)
 
 
 func play_from_cursor() -> void:
@@ -668,8 +1012,6 @@ func _on_animation_import(packed_scene: PackedScene, scene_path: String, ap_path
 	_refresh_inspector()
 	_update_binding_status()
 	_mark_dirty()
-	if _seq_path_edit and _seq_path_edit.text.is_empty():
-		_seq_path_edit.text = "res://demo/sample_sequence.tres"
 	push_warning("Sequencer: imported '%s' from %s (AP %s) — bind slot 'anim' to an AnimationPlayer that has this animation." % [String(animation_name), scene_path, String(ap_path)])
 
 

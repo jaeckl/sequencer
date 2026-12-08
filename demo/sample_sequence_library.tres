@@ -1,0 +1,36 @@
+[gd_resource type="Resource" script_class="SequenceLibrary" load_steps=12 format=3]
+
+[ext_resource type="Script" path="res://addons/cutscene_sequencer/resources/sequence_library.gd" id="1_m8irb"]
+[ext_resource type="Resource" path="res://demo/sample_sequence.tres" id="2_nbq5q"]
+[ext_resource type="Script" path="res://addons/cutscene_sequencer/resources/sequence_binding.gd" id="3_mrha2"]
+[ext_resource type="Script" path="res://addons/cutscene_sequencer/resources/sequence_marker.gd" id="4_52s8j"]
+[ext_resource type="Script" path="res://addons/cutscene_sequencer/resources/sequence_resource.gd" id="5_gleyc"]
+[ext_resource type="Script" path="res://addons/cutscene_sequencer/resources/sequence_track.gd" id="6_owm01"]
+[ext_resource type="Script" path="res://addons/cutscene_sequencer/resources/sequence_clip.gd" id="7_o5x0n"]
+[ext_resource type="Script" path="res://addons/cutscene_sequencer/resources/sequence_trigger.gd" id="8_6n4gj"]
+[ext_resource type="Script" path="res://addons/cutscene_sequencer/resources/sequence_wait.gd" id="9_cis5r"]
+
+[sub_resource type="Resource" id="Resource_xh55p"]
+script = ExtResource("6_owm01")
+name = "Actor"
+kind = 0
+muted = false
+solo = false
+clips = Array[ExtResource("7_o5x0n")]([])
+
+[sub_resource type="Resource" id="Resource_3yyx8"]
+script = ExtResource("5_gleyc")
+title = "Idle Hold"
+duration = 2.0
+tracks = Array[ExtResource("6_owm01")]([SubResource("Resource_xh55p")])
+markers = Array[ExtResource("4_52s8j")]([])
+bindings = Array[ExtResource("3_mrha2")]([])
+waits = Array[ExtResource("9_cis5r")]([])
+triggers = Array[ExtResource("8_6n4gj")]([])
+
+[resource]
+script = ExtResource("1_m8irb")
+sequences = {
+"Demo Pulse": ExtResource("2_nbq5q"),
+"Idle Hold": SubResource("Resource_3yyx8")
+}
