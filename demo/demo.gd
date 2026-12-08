@@ -1,5 +1,5 @@
 extends Node2D
-## Tiny demo: property pulse + timeout wait + trigger + signal clip.
+## Tiny demo: PackedScene animation clips + timeout wait + sequence triggers.
 
 @onready var _player: SequencePlayer = $SequencePlayer
 @onready var _status: Label = $Status

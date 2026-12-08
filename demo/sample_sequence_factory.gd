@@ -1,6 +1,7 @@
 class_name SampleSequenceFactory
 extends RefCounted
-## Builds the demo SequenceResource: PackedScene animation clips + wait/triggers.
+## Builds the demo SequenceResource: one PackedScene animation track + waits/triggers.
+## V1 UX: tracks are scene-root rows (header = root icon + name), not Signals/legacy kinds.
 
 
 static func build() -> SequenceResource:
@@ -31,7 +32,8 @@ static func build() -> SequenceResource:
 		source = load("res://demo/anim_source.tscn") as PackedScene
 
 	var anim_track := SequenceTrack.new()
-	anim_track.name = "Actor anim"
+	# Header chrome derives from PackedScene root; keep name in sync.
+	anim_track.name = "Actor"
 	anim_track.kind = SequenceTrack.Kind.ANIMATION
 
 	var clip_a := SequenceClip.new()
@@ -79,18 +81,6 @@ static func build() -> SequenceResource:
 
 	seq.tracks.append(anim_track)
 
-	var signal_track := SequenceTrack.new()
-	signal_track.name = "Signals"
-	signal_track.kind = SequenceTrack.Kind.SIGNAL
-	var sig_clip := SequenceClip.new()
-	sig_clip.id = &"beat"
-	sig_clip.start = 4.5
-	sig_clip.length = 0.2
-	sig_clip.binding_slot = &"actor"
-	sig_clip.signal_name = &"beat"
-	signal_track.clips.append(sig_clip)
-	seq.tracks.append(signal_track)
-
 	var mark_mid := SequenceMarker.new()
 	mark_mid.id = &"after_wait"
 	mark_mid.time = 2.4
@@ -102,6 +92,15 @@ static func build() -> SequenceResource:
 	mark_end.time = 5.5
 	mark_end.label = "end"
 	seq.markers.append(mark_end)
+
+	# Beat lives as a sequence-level trigger (not a legacy Signals track).
+	var beat_trigger := SequenceTrigger.new()
+	beat_trigger.fire_when = SequenceTrigger.FireWhen.AT_TIME
+	beat_trigger.time = 4.5
+	beat_trigger.action_kind = SequenceTrigger.ActionKind.EMIT_SIGNAL
+	beat_trigger.target_slot = &"actor"
+	beat_trigger.signal_name = &"beat"
+	seq.triggers.append(beat_trigger)
 
 	var time_trigger := SequenceTrigger.new()
 	time_trigger.fire_when = SequenceTrigger.FireWhen.AT_TIME

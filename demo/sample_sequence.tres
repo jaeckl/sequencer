@@ -1,4 +1,4 @@
-[gd_resource type="Resource" script_class="SequenceResource" load_steps=23 format=3]
+[gd_resource type="Resource" script_class="SequenceResource" load_steps=20 format=3]
 
 [ext_resource type="Script" path="res://addons/cutscene_sequencer/resources/sequence_binding.gd" id="1_7xxqf"]
 [ext_resource type="Script" path="res://addons/cutscene_sequencer/resources/sequence_marker.gd" id="2_itx27"]
@@ -126,39 +126,24 @@ triggers = Array[ExtResource("7_jcux8")]([])
 
 [sub_resource type="Resource" id="Resource_k6ey6"]
 script = ExtResource("4_rthov")
-name = "Actor anim"
+name = "Actor"
 kind = 0
 muted = false
 solo = false
 clips = Array[ExtResource("5_tigxk")]([SubResource("Resource_wuddu"), SubResource("Resource_pbgtj")])
 
-[sub_resource type="Resource" id="Resource_88lk2"]
-script = ExtResource("5_tigxk")
-id = &"beat"
-start = 4.5
-length = 0.2
-rate = 1.0
-ease_in = 0.0
-ease_out = 0.0
-soft_cut = true
-hard_cut = false
-binding_slot = &"actor"
+[sub_resource type="Resource" id="Resource_beat"]
+script = ExtResource("7_jcux8")
+fire_when = 0
+time = 4.5
+clip_id = &""
+action_kind = 0
+target_slot = &"actor"
 target_path = NodePath("")
-animation_name = &""
-camera_path = NodePath("")
 signal_name = &"beat"
-property_path = ""
-property_from = null
-property_to = null
-triggers = Array[ExtResource("7_jcux8")]([])
-
-[sub_resource type="Resource" id="Resource_nkhrc"]
-script = ExtResource("4_rthov")
-name = "Signals"
-kind = 4
-muted = false
-solo = false
-clips = Array[ExtResource("5_tigxk")]([SubResource("Resource_88lk2")])
+method_name = &""
+bus_event_name = &""
+argument = ""
 
 [sub_resource type="Resource" id="Resource_b408f"]
 script = ExtResource("7_jcux8")
@@ -177,8 +162,8 @@ argument = "Finale"
 script = ExtResource("3_af5l7")
 title = "Demo Pulse"
 duration = 6.0
-tracks = Array[ExtResource("4_rthov")]([SubResource("Resource_k6ey6"), SubResource("Resource_nkhrc")])
+tracks = Array[ExtResource("4_rthov")]([SubResource("Resource_k6ey6")])
 markers = Array[ExtResource("2_itx27")]([SubResource("Resource_mu5qb"), SubResource("Resource_e4idj")])
 bindings = Array[ExtResource("1_7xxqf")]([SubResource("Resource_68ygy"), SubResource("Resource_1q8gg"), SubResource("Resource_1rabj")])
 waits = Array[ExtResource("8_sixt5")]([])
-triggers = Array[ExtResource("7_jcux8")]([SubResource("Resource_b408f")])
+triggers = Array[ExtResource("7_jcux8")]([SubResource("Resource_beat"), SubResource("Resource_b408f")])
