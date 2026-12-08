@@ -4,12 +4,12 @@ extends VBoxContainer
 
 const IMPORT_DIALOG_SCRIPT := preload("res://addons/cutscene_sequencer/editor/animation_import_dialog.gd")
 
-const LANE_H_MIN := 44.0
-const LANE_H_MAX := 96.0
-const LANE_PAD_BOTTOM := 12.0
+const LANE_H_MIN := 48.0
+const LANE_H_MAX := 200.0
+const LANE_PAD_BOTTOM := 8.0
 const HEADER_W := 176
-const INSPECTOR_MIN_W := 240
-const INSPECTOR_MAX_W := 380
+const INSPECTOR_MIN_W := 200
+const INSPECTOR_MAX_W := 280
 const RULER_H := 28
 const PX_PER_SEC_DEFAULT := 56.0
 const HANDLE_W := 10.0
@@ -182,6 +182,7 @@ func _process(_delta: float) -> void:
 
 
 func _on_panel_resized() -> void:
+	_pin_inspector_width()
 	_resize_timeline()
 	if _timeline:
 		_timeline.queue_redraw()
@@ -237,6 +238,7 @@ func set_sequence(seq: SequenceResource) -> void:
 	_timeline.queue_redraw()
 	_refresh_inspector()
 	_update_binding_status()
+	call_deferred("_update_binding_status")
 	sequence_changed.emit()
 
 
