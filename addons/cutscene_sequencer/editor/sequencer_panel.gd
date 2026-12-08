@@ -1652,8 +1652,8 @@ func _clip_kind_accent(kind: StringName, track_kind: SequenceTrack.Kind) -> Colo
 
 func _draw_wait_hatch(c: Control, rect: Rect2, muted: bool) -> void:
 	var hatch := _theme_color(&"font_color", &"Editor", Color(0.85, 0.85, 0.88))
-	hatch.a = 0.10 if muted else 0.22
-	var step := 6.0
+	hatch.a = 0.14 if muted else 0.34
+	var step := 5.0
 	var x0 := rect.position.x
 	var y0 := rect.position.y
 	var x1 := rect.end.x
