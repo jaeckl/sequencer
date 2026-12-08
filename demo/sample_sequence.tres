@@ -1,4 +1,4 @@
-[gd_resource type="Resource" script_class="SequenceResource" load_steps=20 format=3]
+[gd_resource type="Resource" script_class="SequenceResource" load_steps=26 format=3]
 
 [ext_resource type="Script" path="res://addons/cutscene_sequencer/resources/sequence_binding.gd" id="1_7xxqf"]
 [ext_resource type="Script" path="res://addons/cutscene_sequencer/resources/sequence_marker.gd" id="2_itx27"]
@@ -9,39 +9,39 @@
 [ext_resource type="Script" path="res://addons/cutscene_sequencer/resources/sequence_trigger.gd" id="7_jcux8"]
 [ext_resource type="Script" path="res://addons/cutscene_sequencer/resources/sequence_wait.gd" id="8_sixt5"]
 
-[sub_resource type="Resource" id="Resource_68ygy"]
+[sub_resource type="Resource" id="Resource_dgw7a"]
 script = ExtResource("1_7xxqf")
 slot_name = &"anim"
 default_path = NodePath("Actor/AnimationPlayer")
 required = true
 
-[sub_resource type="Resource" id="Resource_1q8gg"]
+[sub_resource type="Resource" id="Resource_3t745"]
 script = ExtResource("1_7xxqf")
 slot_name = &"actor"
 default_path = NodePath("Actor")
 required = false
 
-[sub_resource type="Resource" id="Resource_1rabj"]
+[sub_resource type="Resource" id="Resource_p6cby"]
 script = ExtResource("1_7xxqf")
 slot_name = &"hud"
 default_path = NodePath("Status")
 required = false
 
-[sub_resource type="Resource" id="Resource_mu5qb"]
+[sub_resource type="Resource" id="Resource_ufg24"]
 script = ExtResource("2_itx27")
 id = &"after_wait"
 time = 2.4
 goto_target_id = &""
 label = "after wait"
 
-[sub_resource type="Resource" id="Resource_e4idj"]
+[sub_resource type="Resource" id="Resource_nlv80"]
 script = ExtResource("2_itx27")
 id = &"end_beat"
 time = 5.5
 goto_target_id = &""
 label = "end"
 
-[sub_resource type="Resource" id="Resource_cjquj"]
+[sub_resource type="Resource" id="Resource_5nn72"]
 script = ExtResource("7_jcux8")
 fire_when = 1
 time = 0.0
@@ -52,38 +52,12 @@ target_path = NodePath("")
 signal_name = &""
 method_name = &"set_text"
 bus_event_name = &""
-argument = "Waiting…"
+argument = "Pulse in"
 
-[sub_resource type="Resource" id="Resource_qbyf0"]
-script = ExtResource("7_jcux8")
-fire_when = 2
-time = 0.0
-clip_id = &""
-action_kind = 1
-target_slot = &"hud"
-target_path = NodePath("")
-signal_name = &""
-method_name = &"set_text"
-bus_event_name = &""
-argument = "Pulse out"
-
-[sub_resource type="Resource" id="Resource_pky07"]
-script = ExtResource("8_sixt5")
-wait_kind = 3
-timeout_sec = 0.75
-target_slot = &""
-target_path = NodePath("")
-signal_name = &""
-method_name = &""
-other_slot = &""
-other_path = NodePath("")
-range_distance = 1.0
-fail_action = 0
-fail_goto_marker_id = &""
-
-[sub_resource type="Resource" id="Resource_wuddu"]
+[sub_resource type="Resource" id="Resource_o2ln2"]
 script = ExtResource("5_tigxk")
 id = &"pulse_in"
+clip_kind = &"animation"
 start = 0.0
 length = 1.5
 rate = 1.0
@@ -100,12 +74,75 @@ signal_name = &""
 property_path = ""
 property_from = null
 property_to = null
-wait = SubResource("Resource_pky07")
-triggers = Array[ExtResource("7_jcux8")]([SubResource("Resource_cjquj"), SubResource("Resource_qbyf0")])
+triggers = Array[ExtResource("7_jcux8")]([SubResource("Resource_5nn72")])
 
-[sub_resource type="Resource" id="Resource_pbgtj"]
+[sub_resource type="Resource" id="Resource_qleu1"]
+script = ExtResource("7_jcux8")
+fire_when = 1
+time = 0.0
+clip_id = &""
+action_kind = 1
+target_slot = &"hud"
+target_path = NodePath("")
+signal_name = &""
+method_name = &"set_text"
+bus_event_name = &""
+argument = "Waiting…"
+
+[sub_resource type="Resource" id="Resource_0j8sm"]
+script = ExtResource("7_jcux8")
+fire_when = 2
+time = 0.0
+clip_id = &""
+action_kind = 1
+target_slot = &"hud"
+target_path = NodePath("")
+signal_name = &""
+method_name = &"set_text"
+bus_event_name = &""
+argument = "Wait done"
+
+[sub_resource type="Resource" id="Resource_4t3t6"]
+script = ExtResource("8_sixt5")
+wait_kind = 3
+scope = 0
+timeout_sec = 0.75
+target_slot = &""
+target_path = NodePath("")
+signal_name = &""
+method_name = &""
+other_slot = &""
+other_path = NodePath("")
+range_distance = 1.0
+fail_action = 0
+fail_goto_marker_id = &""
+
+[sub_resource type="Resource" id="Resource_cggei"]
+script = ExtResource("5_tigxk")
+id = &"gate_wait"
+clip_kind = &"wait"
+start = 1.5
+length = 0.9
+rate = 1.0
+ease_in = 0.0
+ease_out = 0.0
+soft_cut = true
+hard_cut = false
+binding_slot = &""
+target_path = NodePath("")
+animation_name = &""
+camera_path = NodePath("")
+signal_name = &""
+property_path = ""
+property_from = null
+property_to = null
+wait = SubResource("Resource_4t3t6")
+triggers = Array[ExtResource("7_jcux8")]([SubResource("Resource_qleu1"), SubResource("Resource_0j8sm")])
+
+[sub_resource type="Resource" id="Resource_7c7xv"]
 script = ExtResource("5_tigxk")
 id = &"pulse_out"
+clip_kind = &"animation"
 start = 2.5
 length = 1.5
 rate = 1.0
@@ -124,15 +161,48 @@ property_from = null
 property_to = null
 triggers = Array[ExtResource("7_jcux8")]([])
 
-[sub_resource type="Resource" id="Resource_k6ey6"]
+[sub_resource type="Resource" id="Resource_u2ixm"]
 script = ExtResource("4_rthov")
 name = "Actor"
 kind = 0
+layer_mode = 0
+clock_id = &""
 muted = false
 solo = false
-clips = Array[ExtResource("5_tigxk")]([SubResource("Resource_wuddu"), SubResource("Resource_pbgtj")])
+clips = Array[ExtResource("5_tigxk")]([SubResource("Resource_o2ln2"), SubResource("Resource_cggei"), SubResource("Resource_7c7xv")])
 
-[sub_resource type="Resource" id="Resource_beat"]
+[sub_resource type="Resource" id="Resource_qydsn"]
+script = ExtResource("5_tigxk")
+id = &"bed"
+clip_kind = &"audio"
+start = 0.0
+length = 6.0
+rate = 1.0
+ease_in = 0.0
+ease_out = 0.0
+soft_cut = true
+hard_cut = false
+binding_slot = &""
+target_path = NodePath("")
+animation_name = &""
+camera_path = NodePath("")
+signal_name = &""
+property_path = ""
+property_from = null
+property_to = null
+triggers = Array[ExtResource("7_jcux8")]([])
+
+[sub_resource type="Resource" id="Resource_2iwc6"]
+script = ExtResource("4_rthov")
+name = "AudioBed"
+kind = 2
+layer_mode = 2
+clock_id = &""
+muted = false
+solo = false
+clips = Array[ExtResource("5_tigxk")]([SubResource("Resource_qydsn")])
+
+[sub_resource type="Resource" id="Resource_ae1vr"]
 script = ExtResource("7_jcux8")
 fire_when = 0
 time = 4.5
@@ -145,7 +215,7 @@ method_name = &""
 bus_event_name = &""
 argument = ""
 
-[sub_resource type="Resource" id="Resource_b408f"]
+[sub_resource type="Resource" id="Resource_5c5ol"]
 script = ExtResource("7_jcux8")
 fire_when = 0
 time = 5.0
@@ -162,8 +232,8 @@ argument = "Finale"
 script = ExtResource("3_af5l7")
 title = "Demo Pulse"
 duration = 6.0
-tracks = Array[ExtResource("4_rthov")]([SubResource("Resource_k6ey6")])
-markers = Array[ExtResource("2_itx27")]([SubResource("Resource_mu5qb"), SubResource("Resource_e4idj")])
-bindings = Array[ExtResource("1_7xxqf")]([SubResource("Resource_68ygy"), SubResource("Resource_1q8gg"), SubResource("Resource_1rabj")])
+tracks = Array[ExtResource("4_rthov")]([SubResource("Resource_u2ixm"), SubResource("Resource_2iwc6")])
+markers = Array[ExtResource("2_itx27")]([SubResource("Resource_ufg24"), SubResource("Resource_nlv80")])
+bindings = Array[ExtResource("1_7xxqf")]([SubResource("Resource_dgw7a"), SubResource("Resource_3t745"), SubResource("Resource_p6cby")])
 waits = Array[ExtResource("8_sixt5")]([])
-triggers = Array[ExtResource("7_jcux8")]([SubResource("Resource_beat"), SubResource("Resource_b408f")])
+triggers = Array[ExtResource("7_jcux8")]([SubResource("Resource_ae1vr"), SubResource("Resource_5c5ol")])
