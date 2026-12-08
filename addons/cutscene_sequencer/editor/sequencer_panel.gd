@@ -3,6 +3,7 @@ extends VBoxContainer
 ## Bottom-dock Sequencer: multi-track timeline, scrub, play, markers, bindings.
 
 const IMPORT_DIALOG_SCRIPT := preload("res://addons/cutscene_sequencer/editor/animation_import_dialog.gd")
+const _ClipRegistry := preload("res://addons/cutscene_sequencer/runtime/sequence_clip_registry.gd")
 
 # Compact Animation-track-like lanes (clips have no tall “content” area).
 const LANE_H_MIN := 28.0
@@ -103,6 +104,7 @@ func setup(plugin: EditorPlugin) -> void:
 
 
 func _ready() -> void:
+	_ClipRegistry.ensure_builtins()
 	size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	size_flags_vertical = Control.SIZE_EXPAND_FILL
 	custom_minimum_size = Vector2(640, 420)
@@ -1476,7 +1478,17 @@ func _draw_track_header(
 
 	var solo_r := _header_solo_rect(y, lane_h)
 	var mute_r := _header_mute_rect(y, lane_h)
-	var label_max := maxf(solo_r.position.x - text_x - 6.0, 24.0)
+	var badge_w := 0.0
+	if track.is_independent():
+		var badge := "Indep."
+		var badge_fs := maxi(font_size - 2, 10)
+		badge_w = font.get_string_size(badge, HORIZONTAL_ALIGNMENT_LEFT, -1, badge_fs).x + 8.0
+		var badge_x := solo_r.position.x - badge_w - 4.0
+		var badge_col := _theme_color(&"font_color", &"Editor", Color(0.75, 0.78, 0.85))
+		badge_col.a = 0.85
+		var bx := _centered_baseline(font, badge_fs, y, lane_h)
+		c.draw_string(font, Vector2(badge_x, bx), badge, HORIZONTAL_ALIGNMENT_LEFT, -1, badge_fs, badge_col)
+	var label_max := maxf(solo_r.position.x - text_x - 6.0 - badge_w, 24.0)
 	var baseline := _centered_baseline(font, font_size, y, lane_h)
 	c.draw_string(font, Vector2(text_x, baseline), label, HORIZONTAL_ALIGNMENT_LEFT, label_max, font_size, font_col)
 
@@ -1548,7 +1560,8 @@ func _draw_clip(c: Control, clip: SequenceClip, track: SequenceTrack, y: float, 
 	var h := _lane_h - CLIP_INSET * 2.0
 	var rect := Rect2(x, y + CLIP_INSET, w, h)
 	var selected := clip == _selected_clip
-	var base := _kind_accent(track.kind)
+	var kind := clip.effective_kind(track)
+	var base := _clip_kind_accent(kind, track.kind)
 	var fill := base.lightened(0.06) if selected else base
 	fill.a = 0.95 if selected else 0.88
 	if track.muted:
@@ -1580,6 +1593,11 @@ func _draw_clip(c: Control, clip: SequenceClip, track: SequenceTrack, y: float, 
 	c.draw_line(Vector2(rect.position.x + 1, rect.position.y + 1), Vector2(rect.end.x - 1, rect.position.y + 1), hi, 1.0)
 	c.draw_line(Vector2(rect.position.x + 1, rect.end.y - 1), Vector2(rect.end.x - 1, rect.end.y - 1), lo, 1.0)
 
+	# Wait / sync hatch (visible intent on the lane).
+	var show_hatch := kind == &"wait" or clip.wait != null
+	if show_hatch:
+		_draw_wait_hatch(c, rect, track.muted)
+
 	# Edge grips only when selected (avoid twin “toy” bars when idle).
 	if selected and not track.muted:
 		var grip := _theme_color(&"font_color", &"Editor", Color(0.9, 0.9, 0.92))
@@ -1590,8 +1608,22 @@ func _draw_clip(c: Control, clip: SequenceClip, track: SequenceTrack, y: float, 
 		c.draw_line(Vector2(rect.end.x - 3.0, gy0), Vector2(rect.end.x - 3.0, gy1), grip, 1.0)
 
 	var text := String(clip.id)
-	if not String(clip.animation_name).is_empty():
+	if kind == &"wait":
+		text = "Wait"
+		if clip.wait:
+			match clip.wait.wait_kind:
+				SequenceWait.WaitKind.TIMEOUT:
+					text = "Wait %.2fs" % clip.wait.timeout_sec
+				SequenceWait.WaitKind.SIGNAL:
+					text = "Wait signal"
+				SequenceWait.WaitKind.METHOD:
+					text = "Wait method"
+				SequenceWait.WaitKind.NODE_IN_RANGE:
+					text = "Wait range"
+	elif not String(clip.animation_name).is_empty():
 		text = String(clip.animation_name)
+	elif clip.audio_stream:
+		text = clip.audio_stream.resource_name if not clip.audio_stream.resource_name.is_empty() else "Audio"
 	elif not String(clip.signal_name).is_empty():
 		text = String(clip.signal_name)
 	elif not clip.property_path.is_empty():
@@ -1602,6 +1634,47 @@ func _draw_clip(c: Control, clip: SequenceClip, track: SequenceTrack, y: float, 
 		text_col = _theme_color(&"font_disabled_color", &"Editor", text_col.darkened(0.3))
 	var text_w := maxf(rect.size.x - HANDLE_W * 2.0 - 6.0, 8.0)
 	c.draw_string(font, Vector2(rect.position.x + HANDLE_W + 2.0, _centered_baseline(font, font_size, rect.position.y, rect.size.y)), text, HORIZONTAL_ALIGNMENT_LEFT, text_w, font_size, text_col)
+
+	var handler = _ClipRegistry.get_handler(kind)
+	if handler:
+		handler.draw_clip_chrome(clip, rect, c)
+
+
+func _clip_kind_accent(kind: StringName, track_kind: SequenceTrack.Kind) -> Color:
+	if kind == &"wait":
+		var panel := _theme_color(&"dark_color_3", &"Editor", Color(0.2, 0.21, 0.23))
+		return panel.lightened(0.16).lerp(_theme_color(&"font_color", &"Editor", Color(0.7, 0.72, 0.78)), 0.25)
+	if kind == &"audio":
+		return _kind_accent(SequenceTrack.Kind.AUDIO)
+	return _kind_accent(track_kind)
+
+
+func _draw_wait_hatch(c: Control, rect: Rect2, muted: bool) -> void:
+	var hatch := _theme_color(&"font_color", &"Editor", Color(0.85, 0.85, 0.88))
+	hatch.a = 0.10 if muted else 0.22
+	var step := 6.0
+	var x0 := rect.position.x
+	var y0 := rect.position.y
+	var x1 := rect.end.x
+	var y1 := rect.end.y
+	var start := x0 - (y1 - y0)
+	while start < x1:
+		var ax := start
+		var ay := y0
+		var bx := start + (y1 - y0)
+		var by := y1
+		# Clip line segment roughly to rect.
+		if ax < x0:
+			var t := (x0 - ax) / maxf(bx - ax, 0.001)
+			ax = x0
+			ay = lerpf(ay, by, t)
+		if bx > x1:
+			var t2 := (x1 - start) / maxf((start + (y1 - y0)) - start, 0.001)
+			bx = x1
+			by = lerpf(y0, y1, t2)
+		if ax <= x1 and bx >= x0:
+			c.draw_line(Vector2(ax, ay), Vector2(bx, by), hatch, 1.0)
+		start += step
 
 
 func _centered_baseline(font: Font, font_size: int, top: float, height: float) -> float:
@@ -1766,6 +1839,7 @@ func _refresh_inspector() -> void:
 	if _selected_clip:
 		_inspector_title.text = "Clip"
 		_add_insp_line("id", String(_selected_clip.id), func(v): _selected_clip.id = StringName(v))
+		_add_insp_clip_kind(_selected_clip)
 		_add_insp_float("start", _selected_clip.start, func(v): _selected_clip.start = v)
 		_add_insp_float("length", _selected_clip.length, func(v): _selected_clip.length = v)
 		_add_insp_float("rate", _selected_clip.rate, func(v): _selected_clip.rate = v)
@@ -1787,6 +1861,10 @@ func _refresh_inspector() -> void:
 		reimport.text = "Import anim…"
 		reimport.pressed.connect(open_animation_import)
 		_inspector_body.add_child(reimport)
+		var kind := _selected_clip.effective_kind(_selected_track)
+		var handler = _ClipRegistry.get_handler(kind)
+		if handler:
+			handler.build_inspector(_selected_clip, _inspector_body)
 	elif _selected_marker:
 		_inspector_title.text = "Marker"
 		_add_insp_line("id", String(_selected_marker.id), func(v): _selected_marker.id = StringName(v))
@@ -1797,6 +1875,7 @@ func _refresh_inspector() -> void:
 		_inspector_title.text = "Track"
 		_add_insp_line("name", _selected_track.name, func(v): _selected_track.name = v)
 		_add_insp_track_kind(_selected_track)
+		_add_insp_layer_mode(_selected_track)
 	elif _sequence:
 		_inspector_title.text = "Sequence"
 		_add_insp_line("title", _sequence.title, func(v): _sequence.title = v)
@@ -1890,6 +1969,66 @@ func _add_insp_track_kind(track: SequenceTrack) -> void:
 	_inspector_body.add_child(row)
 
 
+func _add_insp_layer_mode(track: SequenceTrack) -> void:
+	var row := HBoxContainer.new()
+	var lab := Label.new()
+	lab.text = "layer_mode"
+	lab.custom_minimum_size = Vector2(100, 0)
+	var opt := OptionButton.new()
+	var modes: Array = [
+		["parallel", SequenceTrack.LayerMode.PARALLEL],
+		["additive (v2)", SequenceTrack.LayerMode.ADDITIVE],
+		["independent", SequenceTrack.LayerMode.INDEPENDENT],
+	]
+	var select_i := 0
+	for i in modes.size():
+		opt.add_item(modes[i][0])
+		opt.set_item_metadata(i, modes[i][1])
+		if modes[i][1] == track.layer_mode:
+			select_i = i
+	opt.select(select_i)
+	opt.item_selected.connect(func(i):
+		track.layer_mode = opt.get_item_metadata(i) as SequenceTrack.LayerMode
+		_mark_dirty()
+		_timeline.queue_redraw()
+	)
+	row.add_child(lab)
+	row.add_child(opt)
+	_inspector_body.add_child(row)
+
+
+func _add_insp_clip_kind(clip: SequenceClip) -> void:
+	_ClipRegistry.ensure_builtins()
+	var row := HBoxContainer.new()
+	var lab := Label.new()
+	lab.text = "clip_kind"
+	lab.custom_minimum_size = Vector2(100, 0)
+	var opt := OptionButton.new()
+	var ids: PackedStringArray = _ClipRegistry.list_ids()
+	var current := String(clip.clip_kind)
+	if current.is_empty() and _selected_track:
+		current = String(clip.effective_kind(_selected_track))
+	var select_i := 0
+	for i in ids.size():
+		var id_str := ids[i]
+		var info: Dictionary = _ClipRegistry.get_info(StringName(id_str))
+		var label := String(info.get("label", id_str))
+		opt.add_item(label)
+		opt.set_item_metadata(i, id_str)
+		if id_str == current:
+			select_i = i
+	opt.select(select_i)
+	opt.item_selected.connect(func(i):
+		clip.clip_kind = StringName(opt.get_item_metadata(i))
+		_mark_dirty()
+		_timeline.queue_redraw()
+		_refresh_inspector()
+	)
+	row.add_child(lab)
+	row.add_child(opt)
+	_inspector_body.add_child(row)
+
+
 func _add_wait_button(clip: SequenceClip) -> void:
 	var btn := Button.new()
 	btn.text = "Add timeout wait (1s)" if clip.wait == null else "Wait: TIMEOUT"
@@ -1898,13 +2037,37 @@ func _add_wait_button(clip: SequenceClip) -> void:
 			var w := SequenceWait.new()
 			w.wait_kind = SequenceWait.WaitKind.TIMEOUT
 			w.timeout_sec = 1.0
+			w.scope = SequenceWait.Scope.MASTER
 			clip.wait = w
 		_refresh_inspector()
 		_mark_dirty()
+		_timeline.queue_redraw()
 	)
 	_inspector_body.add_child(btn)
 	if clip.wait:
 		_add_insp_float("wait_timeout", clip.wait.timeout_sec, func(v): clip.wait.timeout_sec = v)
+		_add_insp_wait_scope(clip.wait)
+
+
+func _add_insp_wait_scope(wait: SequenceWait) -> void:
+	var row := HBoxContainer.new()
+	var lab := Label.new()
+	lab.text = "wait_scope"
+	lab.custom_minimum_size = Vector2(100, 0)
+	var opt := OptionButton.new()
+	opt.add_item("master")
+	opt.set_item_metadata(0, SequenceWait.Scope.MASTER)
+	opt.add_item("track")
+	opt.set_item_metadata(1, SequenceWait.Scope.TRACK)
+	opt.select(1 if wait.scope == SequenceWait.Scope.TRACK else 0)
+	opt.item_selected.connect(func(i):
+		wait.scope = opt.get_item_metadata(i) as SequenceWait.Scope
+		_mark_dirty()
+		_timeline.queue_redraw()
+	)
+	row.add_child(lab)
+	row.add_child(opt)
+	_inspector_body.add_child(row)
 
 
 func _add_bindings_list() -> void:

@@ -3,6 +3,9 @@ class_name SequencePlayer
 extends Node
 ## Plays a SequenceResource with hybrid clocks (master + Independent track clocks).
 
+const _ClipRegistry := preload("res://addons/cutscene_sequencer/runtime/sequence_clip_registry.gd")
+const _ClipContext := preload("res://addons/cutscene_sequencer/runtime/sequence_clip_context.gd")
+
 signal started
 signal finished(skipped: bool)
 signal aborted(reason: String)
@@ -69,7 +72,7 @@ var _wait_paused_clock: StringName = &""
 
 
 func _ready() -> void:
-	SequenceClipRegistry.ensure_builtins()
+	_ClipRegistry.ensure_builtins()
 	_apply_library_current()
 	_rebuild_cache()
 	if autoplay and not Engine.is_editor_hint():
@@ -142,7 +145,7 @@ func play(from_time: float = -1.0) -> void:
 	if sequence == null:
 		push_warning("SequencePlayer: no sequence assigned")
 		return
-	SequenceClipRegistry.ensure_builtins()
+	_ClipRegistry.ensure_builtins()
 	_rebuild_cache()
 	_clear_runtime_state()
 	_init_clocks()
@@ -411,8 +414,8 @@ func _apply_end_state_plan() -> void:
 			# v1.1 EndStatePlan: Animation / Wait / Audio only.
 			if kind != &"animation" and kind != &"wait" and kind != &"audio" and kind != &"property":
 				continue
-			var ctx := _make_context(track, clip, false)
-			var handler := SequenceClipRegistry.get_handler(kind)
+			var ctx = _make_context(track, clip, false)
+			var handler = _ClipRegistry.get_handler(kind)
 			if handler:
 				handler.apply_skip(ctx)
 
@@ -527,8 +530,8 @@ func _update_all_tracks(live: bool) -> void:
 	playhead_changed.emit(_playhead)
 
 
-func _make_context(track: SequenceTrack, clip: SequenceClip, preview: bool) -> SequenceClipContext:
-	var ctx := SequenceClipContext.new()
+func _make_context(track: SequenceTrack, clip: SequenceClip, preview: bool):
+	var ctx = _ClipContext.new()
 	ctx.player = self
 	ctx.sequence = sequence
 	ctx.track = track
@@ -544,8 +547,8 @@ func _on_clip_enter(track: SequenceTrack, clip: SequenceClip) -> void:
 		if tr and tr.fire_when == SequenceTrigger.FireWhen.CLIP_ENTER:
 			_execute_trigger(tr)
 	var kind := clip.effective_kind(track)
-	var ctx := _make_context(track, clip, false)
-	var handler := SequenceClipRegistry.get_handler(kind)
+	var ctx = _make_context(track, clip, false)
+	var handler = _ClipRegistry.get_handler(kind)
 	if handler:
 		handler.on_enter(ctx)
 	else:
@@ -560,17 +563,17 @@ func _on_clip_exit(track: SequenceTrack, clip: SequenceClip) -> void:
 		if tr and tr.fire_when == SequenceTrigger.FireWhen.CLIP_EXIT:
 			_execute_trigger(tr)
 	var kind := clip.effective_kind(track)
-	var ctx := _make_context(track, clip, false)
-	var handler := SequenceClipRegistry.get_handler(kind)
+	var ctx = _make_context(track, clip, false)
+	var handler = _ClipRegistry.get_handler(kind)
 	if handler:
 		handler.on_exit(ctx)
 
 
 func _tick_clip(track: SequenceTrack, clip: SequenceClip, time: float, live: bool) -> void:
 	var kind := clip.effective_kind(track)
-	var ctx := _make_context(track, clip, not live)
+	var ctx = _make_context(track, clip, not live)
 	var local_t := (time - clip.start) * maxf(clip.rate, 0.0001)
-	var handler := SequenceClipRegistry.get_handler(kind)
+	var handler = _ClipRegistry.get_handler(kind)
 	if handler:
 		handler.on_tick(ctx, local_t)
 

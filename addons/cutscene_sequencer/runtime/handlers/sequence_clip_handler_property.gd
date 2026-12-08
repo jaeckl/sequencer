@@ -2,10 +2,10 @@ class_name SequenceClipHandlerProperty
 extends SequenceClipHandler
 
 
-func on_tick(ctx: SequenceClipContext, local_t: float) -> void:
-	var clip := ctx.clip
-	var target := ctx.target
-	if target == null or clip.property_path.is_empty():
+func on_tick(ctx, local_t: float) -> void:
+	var clip = ctx.clip
+	var target: Node = ctx.target
+	if target == null or clip == null or clip.property_path.is_empty():
 		return
 	var dur := maxf(clip.length, 0.0001)
 	var alpha := clampf(local_t / dur, 0.0, 1.0)
@@ -21,10 +21,10 @@ func on_tick(ctx: SequenceClipContext, local_t: float) -> void:
 	target.set_indexed(clip.property_path, _lerp_variant(from_v, to_v, alpha))
 
 
-func apply_skip(ctx: SequenceClipContext) -> void:
-	var clip := ctx.clip
-	var target := ctx.target
-	if target == null or clip.property_path.is_empty():
+func apply_skip(ctx) -> void:
+	var clip = ctx.clip
+	var target: Node = ctx.target
+	if target == null or clip == null or clip.property_path.is_empty():
 		return
 	if clip.property_to != null:
 		target.set_indexed(clip.property_path, clip.property_to)

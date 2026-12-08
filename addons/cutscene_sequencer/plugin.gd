@@ -2,11 +2,13 @@
 extends EditorPlugin
 
 const PANEL_SCRIPT := preload("res://addons/cutscene_sequencer/editor/sequencer_panel.gd")
+const _ClipRegistry := preload("res://addons/cutscene_sequencer/runtime/sequence_clip_registry.gd")
 
 var _panel: Control
 
 
 func _enter_tree() -> void:
+	_ClipRegistry.ensure_builtins()
 	_panel = PANEL_SCRIPT.new()
 	_panel.name = "Sequencer"
 	if _panel.has_method("setup"):

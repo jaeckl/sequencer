@@ -2,10 +2,10 @@ class_name SequenceClipHandlerAnimation
 extends SequenceClipHandler
 
 
-func on_enter(ctx: SequenceClipContext) -> void:
-	var clip := ctx.clip
-	var node := ctx.target
-	if node == null or String(clip.animation_name).is_empty():
+func on_enter(ctx) -> void:
+	var clip = ctx.clip
+	var node: Node = ctx.target
+	if node == null or clip == null or String(clip.animation_name).is_empty():
 		return
 	if node is AnimationPlayer:
 		var ap := node as AnimationPlayer
@@ -15,10 +15,10 @@ func on_enter(ctx: SequenceClipContext) -> void:
 		node.call("play", clip.animation_name)
 
 
-func apply_skip(ctx: SequenceClipContext) -> void:
-	var clip := ctx.clip
-	var node := ctx.target
-	if node == null or String(clip.animation_name).is_empty():
+func apply_skip(ctx) -> void:
+	var clip = ctx.clip
+	var node: Node = ctx.target
+	if node == null or clip == null or String(clip.animation_name).is_empty():
 		return
 	if node is AnimationPlayer:
 		var ap := node as AnimationPlayer

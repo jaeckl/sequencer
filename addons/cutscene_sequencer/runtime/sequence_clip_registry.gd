@@ -2,6 +2,14 @@ class_name SequenceClipRegistry
 extends Object
 ## Static registry for built-in + custom clip kinds. No IoC — call register() from plugin/game.
 
+const _HANDLER_ANIMATION := preload("res://addons/cutscene_sequencer/runtime/handlers/sequence_clip_handler_animation.gd")
+const _HANDLER_WAIT := preload("res://addons/cutscene_sequencer/runtime/handlers/sequence_clip_handler_wait.gd")
+const _HANDLER_AUDIO := preload("res://addons/cutscene_sequencer/runtime/handlers/sequence_clip_handler_audio.gd")
+const _HANDLER_SCENE := preload("res://addons/cutscene_sequencer/runtime/handlers/sequence_clip_handler_scene.gd")
+const _HANDLER_CAMERA := preload("res://addons/cutscene_sequencer/runtime/handlers/sequence_clip_handler_camera.gd")
+const _HANDLER_SIGNAL := preload("res://addons/cutscene_sequencer/runtime/handlers/sequence_clip_handler_signal.gd")
+const _HANDLER_PROPERTY := preload("res://addons/cutscene_sequencer/runtime/handlers/sequence_clip_handler_property.gd")
+
 static var _entries: Dictionary = {} # StringName → Dictionary
 static var _builtins_ready: bool = false
 
@@ -10,16 +18,16 @@ static func ensure_builtins() -> void:
 	if _builtins_ready:
 		return
 	_builtins_ready = true
-	_register_builtin(&"animation", "Animation", &"Animation", SequenceClipHandlerAnimation.new())
-	_register_builtin(&"wait", "Wait", &"Timer", SequenceClipHandlerWait.new())
-	_register_builtin(&"audio", "Audio", &"AudioStreamPlayer", SequenceClipHandlerAudio.new())
-	_register_builtin(&"scene", "Scene", &"PackedScene", SequenceClipHandlerScene.new())
-	_register_builtin(&"camera", "Camera", &"Camera3D", SequenceClipHandlerCamera.new())
-	_register_builtin(&"signal", "Signal", &"Signal", SequenceClipHandlerSignal.new())
-	_register_builtin(&"property", "Property", &"MemberProperty", SequenceClipHandlerProperty.new())
+	_register_builtin(&"animation", "Animation", &"Animation", _HANDLER_ANIMATION.new())
+	_register_builtin(&"wait", "Wait", &"Timer", _HANDLER_WAIT.new())
+	_register_builtin(&"audio", "Audio", &"AudioStreamPlayer", _HANDLER_AUDIO.new())
+	_register_builtin(&"scene", "Scene", &"PackedScene", _HANDLER_SCENE.new())
+	_register_builtin(&"camera", "Camera", &"Camera3D", _HANDLER_CAMERA.new())
+	_register_builtin(&"signal", "Signal", &"Signal", _HANDLER_SIGNAL.new())
+	_register_builtin(&"property", "Property", &"MemberProperty", _HANDLER_PROPERTY.new())
 
 
-static func _register_builtin(id: StringName, label: String, icon: StringName, handler: SequenceClipHandler) -> void:
+static func _register_builtin(id: StringName, label: String, icon: StringName, handler) -> void:
 	register({
 		"id": id,
 		"label": label,
@@ -63,11 +71,11 @@ static func get_info(id: StringName) -> Dictionary:
 	return {}
 
 
-static func get_handler(id: StringName) -> SequenceClipHandler:
+static func get_handler(id: StringName):
 	ensure_builtins()
 	if not _entries.has(id):
 		return null
-	return _entries[id].get("handler") as SequenceClipHandler
+	return _entries[id].get("handler")
 
 
 static func list_ids() -> PackedStringArray:

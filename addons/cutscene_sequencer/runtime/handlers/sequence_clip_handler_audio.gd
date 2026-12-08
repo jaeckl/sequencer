@@ -2,10 +2,10 @@ class_name SequenceClipHandlerAudio
 extends SequenceClipHandler
 
 
-func on_enter(ctx: SequenceClipContext) -> void:
-	var clip := ctx.clip
-	var node := ctx.target
-	if clip.audio_stream == null:
+func on_enter(ctx) -> void:
+	var clip = ctx.clip
+	var node: Node = ctx.target
+	if clip == null or clip.audio_stream == null:
 		return
 	if node is AudioStreamPlayer:
 		var p := node as AudioStreamPlayer
@@ -25,8 +25,8 @@ func on_enter(ctx: SequenceClipContext) -> void:
 		ctx.player.register_spawned(tmp)
 
 
-func apply_skip(ctx: SequenceClipContext) -> void:
-	var node := ctx.target
+func apply_skip(ctx) -> void:
+	var node: Node = ctx.target
 	if node is AudioStreamPlayer:
 		(node as AudioStreamPlayer).stop()
 	elif node is AudioStreamPlayer2D:
