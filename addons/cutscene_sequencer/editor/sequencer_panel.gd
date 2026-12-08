@@ -2,13 +2,13 @@
 extends VBoxContainer
 ## Bottom-dock Sequencer: multi-track timeline, scrub, play, markers, bindings.
 
-const TRACK_H := 48
-const HEADER_W := 168
+const TRACK_H := 52
+const HEADER_W := 176
 const RULER_H := 28
-const PX_PER_SEC_DEFAULT := 80.0
-const HANDLE_W := 8.0
-const CLIP_INSET := 5.0
-const CLIP_RADIUS := 5
+const PX_PER_SEC_DEFAULT := 56.0
+const HANDLE_W := 10.0
+const CLIP_INSET := 6.0
+const CLIP_RADIUS := 8
 const MUTE_HIT_W := 44.0
 const SOLO_HIT_W := 44.0
 
