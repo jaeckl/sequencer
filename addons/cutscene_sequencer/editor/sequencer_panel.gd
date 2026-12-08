@@ -36,6 +36,7 @@ const MENU_ADD_TRACK := 10
 const MENU_ADD_MARKER := 11
 const MENU_ADD_SLOT := 12
 const MENU_ADD_IMPORT := 13
+const MENU_ADD_CLIP_BASE := 200
 const MENU_SNAP_STEP_BASE := 100
 
 # Name dialog ops (AnimationPlayerEditor name_dialog_op pattern).
@@ -181,6 +182,15 @@ func _build_ui() -> void:
 	add_popup.add_icon_item(_editor_icon(&"Groups"), "Add Binding Slot", MENU_ADD_SLOT)
 	add_popup.add_separator()
 	add_popup.add_icon_item(_editor_icon(&"Animation"), "Import Animation…", MENU_ADD_IMPORT)
+	add_popup.add_separator()
+	_ClipRegistry.ensure_builtins()
+	var clip_kinds: PackedStringArray = _ClipRegistry.list_authoring_ids()
+	for i in clip_kinds.size():
+		var kid := clip_kinds[i]
+		var info: Dictionary = _ClipRegistry.get_info(StringName(kid))
+		var icon_name: StringName = info.get("icon", &"Node") as StringName
+		add_popup.add_icon_item(_editor_icon(icon_name), "Add %s Clip" % String(info.get("label", kid)), MENU_ADD_CLIP_BASE + i)
+		add_popup.set_item_metadata(add_popup.get_item_index(MENU_ADD_CLIP_BASE + i), kid)
 	add_popup.id_pressed.connect(_on_add_menu)
 	toolbar.add_child(_menu_add)
 
@@ -564,6 +574,14 @@ func _on_add_menu(id: int) -> void:
 			add_binding_slot()
 		MENU_ADD_IMPORT:
 			open_animation_import()
+		_:
+			if id >= MENU_ADD_CLIP_BASE:
+				var popup := _menu_add.get_popup()
+				var idx := popup.get_item_index(id)
+				if idx >= 0:
+					var kid = popup.get_item_metadata(idx)
+					if kid != null:
+						add_clip_of_kind(StringName(str(kid)))
 
 
 func _on_snap_menu(id: int) -> void:
@@ -1132,6 +1150,53 @@ func add_track() -> void:
 	_mark_dirty()
 
 
+func add_clip_of_kind(kind: StringName) -> void:
+	if _sequence == null:
+		new_sequence()
+	var track := _selected_track
+	if track == null:
+		if _sequence.tracks.is_empty():
+			add_track()
+		track = _sequence.tracks[0] if not _sequence.tracks.is_empty() else null
+	if track == null:
+		return
+	_selected_track = track
+	var clip := SequenceClip.new()
+	clip.clip_kind = kind
+	clip.id = StringName("%s_%d" % [String(kind), Time.get_ticks_msec()])
+	clip.start = _snap_time(_player.get_playhead() if _player else 0.0)
+	match kind:
+		&"wait":
+			clip.length = 0.8
+			var w := SequenceWait.new()
+			w.wait_kind = SequenceWait.WaitKind.TIMEOUT
+			w.timeout_sec = 0.75
+			w.scope = SequenceWait.Scope.MASTER
+			clip.wait = w
+		&"method", &"signal":
+			clip.length = 0.2
+		&"spawn", &"respawn":
+			clip.length = 0.4
+		&"tween":
+			clip.length = 1.0
+			clip.property_path = "modulate"
+			clip.property_from = Color(1, 1, 1, 1)
+			clip.property_to = Color(1, 1, 1, 0.2)
+			clip.tween_from_current = true
+		&"audio":
+			clip.length = 2.0
+		_:
+			clip.length = 1.0
+	track.clips.append(clip)
+	_selected_clip = clip
+	_selected_marker = null
+	_sequence.duration = maxf(_sequence.duration, clip.end_time() + 0.5)
+	_resize_timeline()
+	_timeline.queue_redraw()
+	_refresh_inspector()
+	_mark_dirty()
+
+
 func open_animation_import() -> void:
 	if _sequence == null:
 		new_sequence()
@@ -1607,28 +1672,7 @@ func _draw_clip(c: Control, clip: SequenceClip, track: SequenceTrack, y: float, 
 		c.draw_line(Vector2(rect.position.x + 3.0, gy0), Vector2(rect.position.x + 3.0, gy1), grip, 1.0)
 		c.draw_line(Vector2(rect.end.x - 3.0, gy0), Vector2(rect.end.x - 3.0, gy1), grip, 1.0)
 
-	var text := String(clip.id)
-	if kind == &"wait":
-		text = "Wait"
-		if clip.wait:
-			match clip.wait.wait_kind:
-				SequenceWait.WaitKind.TIMEOUT:
-					# Short label so narrow hatch blocks stay readable.
-					text = "Wait %.1fs" % clip.wait.timeout_sec
-				SequenceWait.WaitKind.SIGNAL:
-					text = "Wait sig"
-				SequenceWait.WaitKind.METHOD:
-					text = "Wait fn"
-				SequenceWait.WaitKind.NODE_IN_RANGE:
-					text = "Wait rng"
-	elif not String(clip.animation_name).is_empty():
-		text = String(clip.animation_name)
-	elif clip.audio_stream:
-		text = clip.audio_stream.resource_name if not clip.audio_stream.resource_name.is_empty() else "Audio"
-	elif not String(clip.signal_name).is_empty():
-		text = String(clip.signal_name)
-	elif not clip.property_path.is_empty():
-		text = clip.property_path
+	var text := _clip_block_label(clip, kind)
 
 	var text_col := _theme_color(&"font_color", &"Editor", Color.WHITE)
 	if track.muted:
@@ -1641,12 +1685,58 @@ func _draw_clip(c: Control, clip: SequenceClip, track: SequenceTrack, y: float, 
 		handler.draw_clip_chrome(clip, rect, c)
 
 
+func _clip_block_label(clip: SequenceClip, kind: StringName) -> String:
+	match kind:
+		&"wait":
+			if clip.wait:
+				match clip.wait.wait_kind:
+					SequenceWait.WaitKind.TIMEOUT:
+						return "Wait %.1fs" % clip.wait.timeout_sec
+					SequenceWait.WaitKind.SIGNAL:
+						return "Wait sig"
+					SequenceWait.WaitKind.METHOD:
+						return "Wait fn"
+					SequenceWait.WaitKind.NODE_IN_RANGE:
+						return "Wait rng"
+			return "Wait"
+		&"spawn":
+			return "Spawn" if String(clip.spawn_id).is_empty() else "Spawn %s" % String(clip.spawn_id)
+		&"respawn":
+			return "Respawn" if String(clip.spawn_id).is_empty() else "Respawn %s" % String(clip.spawn_id)
+		&"method":
+			return "Method" if String(clip.method_name).is_empty() else String(clip.method_name)
+		&"signal":
+			return "Signal" if String(clip.signal_name).is_empty() else String(clip.signal_name)
+		&"tween":
+			return "Tween" if clip.property_path.is_empty() else clip.property_path
+		&"audio":
+			if clip.audio_stream and not clip.audio_stream.resource_name.is_empty():
+				return clip.audio_stream.resource_name
+			return "Audio"
+		&"animation":
+			if not String(clip.animation_name).is_empty():
+				return String(clip.animation_name)
+	if not String(clip.animation_name).is_empty():
+		return String(clip.animation_name)
+	return String(clip.id)
+
+
 func _clip_kind_accent(kind: StringName, track_kind: SequenceTrack.Kind) -> Color:
-	if kind == &"wait":
-		var panel := _theme_color(&"dark_color_3", &"Editor", Color(0.2, 0.21, 0.23))
-		return panel.lightened(0.16).lerp(_theme_color(&"font_color", &"Editor", Color(0.7, 0.72, 0.78)), 0.25)
-	if kind == &"audio":
-		return _kind_accent(SequenceTrack.Kind.AUDIO)
+	var panel := _theme_color(&"dark_color_3", &"Editor", Color(0.2, 0.21, 0.23))
+	var accent := _theme_color(&"accent_color", &"Editor", Color(0.27, 0.55, 0.95))
+	match kind:
+		&"wait":
+			return panel.lightened(0.16).lerp(_theme_color(&"font_color", &"Editor", Color(0.7, 0.72, 0.78)), 0.25)
+		&"audio":
+			return _kind_accent(SequenceTrack.Kind.AUDIO)
+		&"spawn", &"respawn":
+			return panel.lightened(0.1).lerp(_theme_color(&"success_color", &"Editor", Color(0.35, 0.75, 0.45)), 0.4)
+		&"method":
+			return panel.lightened(0.12).lerp(_theme_color(&"warning_color", &"Editor", Color(0.9, 0.75, 0.35)), 0.28)
+		&"signal":
+			return panel.lightened(0.18)
+		&"tween":
+			return panel.lightened(0.1).lerp(accent, 0.35)
 	return _kind_accent(track_kind)
 
 
@@ -1845,24 +1935,15 @@ func _refresh_inspector() -> void:
 		_add_insp_float("length", _selected_clip.length, func(v): _selected_clip.length = v)
 		_add_insp_float("rate", _selected_clip.rate, func(v): _selected_clip.rate = v)
 		_add_insp_line("binding_slot", String(_selected_clip.binding_slot), func(v): _selected_clip.binding_slot = StringName(v))
-		_add_insp_line("animation_name", String(_selected_clip.animation_name), func(v): _selected_clip.animation_name = StringName(v))
-		_add_insp_line("ap_path", String(_selected_clip.target_path), func(v): _selected_clip.target_path = NodePath(v))
-		var scene_path := ""
-		if _selected_clip.packed_scene:
-			scene_path = _selected_clip.packed_scene.resource_path
-		_add_insp_line("packed_scene", scene_path, func(v):
-			if ResourceLoader.exists(v):
-				var res := load(v)
-				if res is PackedScene:
-					_selected_clip.packed_scene = res
-		)
-		_add_insp_line("signal_name", String(_selected_clip.signal_name), func(v): _selected_clip.signal_name = StringName(v))
-		_add_wait_button(_selected_clip)
-		var reimport := Button.new()
-		reimport.text = "Import anim…"
-		reimport.pressed.connect(open_animation_import)
-		_inspector_body.add_child(reimport)
+		_add_insp_line("target_path", String(_selected_clip.target_path), func(v): _selected_clip.target_path = NodePath(v))
 		var kind := _selected_clip.effective_kind(_selected_track)
+		_add_insp_kind_fields(_selected_clip, kind)
+		_add_wait_button(_selected_clip)
+		if kind == &"animation":
+			var reimport := Button.new()
+			reimport.text = "Import anim…"
+			reimport.pressed.connect(open_animation_import)
+			_inspector_body.add_child(reimport)
 		var handler = _ClipRegistry.get_handler(kind)
 		if handler:
 			handler.build_inspector(_selected_clip, _inspector_body)
@@ -1923,11 +2004,12 @@ func _add_insp_float(label: String, value: float, setter: Callable) -> void:
 	lab.text = label
 	lab.custom_minimum_size = Vector2(100, 0)
 	var spin := SpinBox.new()
-	spin.min_value = 0.0
+	spin.min_value = -80.0
 	spin.max_value = 9999.0
 	spin.step = 0.01
 	spin.value = value
 	spin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	spin.allow_lesser = true
 	spin.value_changed.connect(func(v):
 		setter.call(v)
 		_mark_dirty()
@@ -2005,10 +2087,13 @@ func _add_insp_clip_kind(clip: SequenceClip) -> void:
 	lab.text = "clip_kind"
 	lab.custom_minimum_size = Vector2(100, 0)
 	var opt := OptionButton.new()
-	var ids: PackedStringArray = _ClipRegistry.list_ids()
+	var ids: PackedStringArray = _ClipRegistry.list_authoring_ids()
 	var current := String(clip.clip_kind)
 	if current.is_empty() and _selected_track:
 		current = String(clip.effective_kind(_selected_track))
+	# Keep legacy kind visible if already set.
+	if not current.is_empty() and not ids.has(current):
+		ids.append(current)
 	var select_i := 0
 	for i in ids.size():
 		var id_str := ids[i]
@@ -2028,6 +2113,112 @@ func _add_insp_clip_kind(clip: SequenceClip) -> void:
 	row.add_child(lab)
 	row.add_child(opt)
 	_inspector_body.add_child(row)
+
+
+func _add_insp_kind_fields(clip: SequenceClip, kind: StringName) -> void:
+	match kind:
+		&"animation":
+			_add_insp_line("animation_name", String(clip.animation_name), func(v): clip.animation_name = StringName(v))
+			_add_insp_packed_scene_row(clip)
+		&"spawn", &"respawn":
+			_add_insp_line("spawn_id", String(clip.spawn_id), func(v): clip.spawn_id = StringName(v))
+			_add_insp_line("spawn_node_name", clip.spawn_node_name, func(v): clip.spawn_node_name = v)
+			_add_insp_packed_scene_row(clip)
+			_add_insp_bool("spawn_keep_on_skip", clip.spawn_keep_on_skip, func(v): clip.spawn_keep_on_skip = v)
+		&"method":
+			_add_insp_line("method_name", String(clip.method_name), func(v): clip.method_name = StringName(v))
+			_add_insp_line("method_argument", clip.method_argument, func(v): clip.method_argument = v)
+			_add_insp_bool("method_on_exit", clip.method_on_exit, func(v): clip.method_on_exit = v)
+			_add_insp_bool("run_on_skip", clip.run_on_skip, func(v): clip.run_on_skip = v)
+		&"signal":
+			_add_insp_line("signal_name", String(clip.signal_name), func(v): clip.signal_name = StringName(v))
+			_add_insp_line("argument", clip.method_argument, func(v): clip.method_argument = v)
+			_add_insp_bool("run_on_skip", clip.run_on_skip, func(v): clip.run_on_skip = v)
+		&"tween":
+			_add_insp_line("property_path", clip.property_path, func(v): clip.property_path = v)
+			_add_insp_line("property_from", str(clip.property_from), func(v): clip.property_from = _parse_variant_guess(v, clip.property_from))
+			_add_insp_line("property_to", str(clip.property_to), func(v): clip.property_to = _parse_variant_guess(v, clip.property_to))
+			_add_insp_bool("tween_from_current", clip.tween_from_current, func(v): clip.tween_from_current = v)
+		&"audio":
+			_add_insp_line("audio_bus", String(clip.audio_bus), func(v): clip.audio_bus = StringName(v))
+			_add_insp_float("audio_volume_db", clip.audio_volume_db, func(v): clip.audio_volume_db = v)
+			_add_insp_float("audio_fade_in", clip.audio_fade_in, func(v): clip.audio_fade_in = v)
+			_add_insp_float("audio_fade_out", clip.audio_fade_out, func(v): clip.audio_fade_out = v)
+		&"wait":
+			pass
+		_:
+			_add_insp_line("signal_name", String(clip.signal_name), func(v): clip.signal_name = StringName(v))
+
+
+func _add_insp_bool(label: String, value: bool, setter: Callable) -> void:
+	var row := HBoxContainer.new()
+	var lab := Label.new()
+	lab.text = label
+	lab.custom_minimum_size = Vector2(100, 0)
+	var box := CheckBox.new()
+	box.button_pressed = value
+	box.toggled.connect(func(v):
+		setter.call(v)
+		_mark_dirty()
+		_timeline.queue_redraw()
+	)
+	row.add_child(lab)
+	row.add_child(box)
+	_inspector_body.add_child(row)
+
+
+func _add_insp_packed_scene_row(clip: SequenceClip) -> void:
+	var row := HBoxContainer.new()
+	var lab := Label.new()
+	lab.text = "packed_scene"
+	lab.custom_minimum_size = Vector2(100, 0)
+	var path_lab := Label.new()
+	path_lab.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	path_lab.clip_text = true
+	path_lab.text = clip.packed_scene.resource_path if clip.packed_scene else "(none)"
+	var btn := Button.new()
+	btn.text = "Pick…"
+	btn.tooltip_text = "Pick PackedScene via FileSystem dialog"
+	btn.pressed.connect(func(): _pick_packed_scene_for_clip(clip))
+	row.add_child(lab)
+	row.add_child(path_lab)
+	row.add_child(btn)
+	_inspector_body.add_child(row)
+
+
+func _pick_packed_scene_for_clip(clip: SequenceClip) -> void:
+	var dlg := EditorFileDialog.new()
+	dlg.file_mode = EditorFileDialog.FILE_MODE_OPEN_FILE
+	dlg.access = EditorFileDialog.ACCESS_RESOURCES
+	dlg.add_filter("*.tscn,*.scn", "Scenes")
+	dlg.title = "Pick Spawn Scene"
+	add_child(dlg)
+	dlg.file_selected.connect(func(path: String):
+		if ResourceLoader.exists(path):
+			var res := load(path)
+			if res is PackedScene:
+				clip.packed_scene = res
+				_mark_dirty()
+				_timeline.queue_redraw()
+				_refresh_inspector()
+		dlg.queue_free()
+	)
+	dlg.canceled.connect(func(): dlg.queue_free())
+	dlg.popup_file_dialog()
+
+
+func _parse_variant_guess(text: String, previous: Variant) -> Variant:
+	var t := text.strip_edges()
+	if t.is_valid_float():
+		return t.to_float()
+	if previous is Color:
+		var c := Color.from_string(t, previous as Color)
+		return c
+	if previous is Vector2 and t.begins_with("("):
+		var parts := t.trim_prefix("(").trim_suffix(")").split(",")
+		if parts.size() >= 2:
+			return Vector2(parts[0].to_float(), parts[1].to_float())
+	return t
 
 
 func _add_wait_button(clip: SequenceClip) -> void:
