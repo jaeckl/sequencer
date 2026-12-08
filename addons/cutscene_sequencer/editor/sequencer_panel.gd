@@ -112,11 +112,11 @@ func _build_ui() -> void:
 	_main_split = HSplitContainer.new()
 	_main_split.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_main_split.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	# Only the timeline expands, so offset 0 pins the inspector at its minimum width
-	# and a negative offset equals the inspector width (clamped in _on_main_split_dragged).
+	# Timeline expands; inspector stays near INSPECTOR_MIN_W (clamped on drag).
 	_main_split.split_offset = 0
 	_main_split.dragged.connect(_on_main_split_dragged)
 	add_child(_main_split)
+	call_deferred("_pin_inspector_width")
 
 	_timeline_scroll = ScrollContainer.new()
 	_timeline_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -188,8 +188,32 @@ func _on_panel_resized() -> void:
 
 
 func _on_main_split_dragged(offset: int) -> void:
-	if offset < -INSPECTOR_MAX_W:
-		_main_split.split_offset = -INSPECTOR_MAX_W
+	_clamp_inspector_split(offset)
+
+
+func _pin_inspector_width() -> void:
+	if _main_split == null:
+		return
+	# Push the separator so the left (timeline) keeps almost all width.
+	var total := _main_split.size.x
+	if total <= 1.0:
+		call_deferred("_pin_inspector_width")
+		return
+	_main_split.split_offset = int(total - INSPECTOR_MIN_W - _main_split.get_theme_constant(&"separation", &"HSplitContainer"))
+
+
+func _clamp_inspector_split(offset: int) -> void:
+	if _main_split == null:
+		return
+	var total := int(_main_split.size.x)
+	if total <= 0:
+		return
+	var sep := _main_split.get_theme_constant(&"separation", &"HSplitContainer")
+	var min_left := 320
+	var max_offset := total - INSPECTOR_MIN_W - sep
+	var min_offset := mini(max_offset, total - INSPECTOR_MAX_W - sep)
+	min_offset = maxi(min_left, min_offset)
+	_main_split.split_offset = clampi(offset, min_offset, max_offset)
 
 
 func _try_load_default_demo() -> void:
