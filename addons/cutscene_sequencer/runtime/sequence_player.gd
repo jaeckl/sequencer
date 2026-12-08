@@ -1,16 +1,22 @@
 @tool
 class_name SequencePlayer
 extends Node
-## Plays a SequenceResource: resolve slots, advance time, fire waits/triggers.
+## Plays a SequenceResource with hybrid clocks (master + Independent track clocks).
+
+const _ClipRegistry := preload("res://addons/cutscene_sequencer/runtime/sequence_clip_registry.gd")
+const _ClipContext := preload("res://addons/cutscene_sequencer/runtime/sequence_clip_context.gd")
 
 signal started
-signal finished
+signal finished(skipped: bool)
 signal aborted(reason: String)
 signal playhead_changed(time: float)
 signal wait_started(wait: SequenceWait)
 signal wait_finished(wait: SequenceWait)
 signal trigger_fired(trigger: SequenceTrigger)
 signal binding_missing(slot: StringName)
+
+const MASTER_CLOCK := &"master"
+const MAX_GOTO_HOPS := 8
 
 @export var sequence: SequenceResource:
 	set(value):
@@ -46,17 +52,27 @@ var _playhead: float = 0.0
 var _resolved: Dictionary = {} # StringName → Node
 var _active_clip_ids: Dictionary = {} # StringName → true
 var _fired_time_triggers: Dictionary = {} # int index → true
-var _waiting: bool = false
-var _active_wait: SequenceWait
-var _wait_deadline: float = -1.0
-var _wait_signal_connected: bool = false
 var _spawned_nodes: Array[Node] = []
 var _goto_guard: int = 0
+var _finish_skipped: bool = false
 
-const MAX_GOTO_HOPS := 8
+# Hybrid clocks
+var _clock_time: Dictionary = {} # StringName → float
+var _clock_paused: Dictionary = {} # StringName → bool
+var _clock_pause_with_master: Dictionary = {} # StringName → bool
+var _prev_clock_time: Dictionary = {} # StringName → float (for enter edges)
+
+# Active wait
+var _waiting: bool = false
+var _active_wait: SequenceWait
+var _active_wait_track: SequenceTrack
+var _wait_deadline: float = -1.0
+var _wait_signal_connected: bool = false
+var _wait_paused_clock: StringName = &""
 
 
 func _ready() -> void:
+	_ClipRegistry.ensure_builtins()
 	_apply_library_current()
 	_rebuild_cache()
 	if autoplay and not Engine.is_editor_hint():
@@ -85,8 +101,12 @@ func _process(delta: float) -> void:
 		return
 	if _waiting:
 		_poll_wait(delta)
-		return
-	seek(_playhead + delta, true)
+	_advance_clocks(delta)
+	_sync_playhead_from_master()
+	_update_all_tracks(true)
+	_fire_time_triggers_master()
+	if not _clock_paused.get(MASTER_CLOCK, false) and _playhead >= sequence.duration and not _waiting:
+		_finish_playback(false)
 
 
 func is_playing() -> bool:
@@ -97,6 +117,26 @@ func get_playhead() -> float:
 	return _playhead
 
 
+func get_clock_time(clock_id: StringName) -> float:
+	return float(_clock_time.get(clock_id, 0.0))
+
+
+func is_clock_paused(clock_id: StringName) -> bool:
+	return bool(_clock_paused.get(clock_id, false))
+
+
+func is_waiting() -> bool:
+	return _waiting
+
+
+func get_active_wait() -> SequenceWait:
+	return _active_wait
+
+
+func get_active_wait_track() -> SequenceTrack:
+	return _active_wait_track
+
+
 func get_resolved_bindings() -> Dictionary:
 	return _resolved.duplicate()
 
@@ -105,15 +145,18 @@ func play(from_time: float = -1.0) -> void:
 	if sequence == null:
 		push_warning("SequencePlayer: no sequence assigned")
 		return
+	_ClipRegistry.ensure_builtins()
 	_rebuild_cache()
 	_clear_runtime_state()
+	_init_clocks()
 	if from_time >= 0.0:
-		_playhead = from_time
+		_set_all_clocks(from_time)
 	_playing = true
 	_paused = false
+	_finish_skipped = false
 	started.emit()
 	_apply_authority(true)
-	seek(_playhead, true)
+	_update_all_tracks(true)
 
 
 func pause() -> void:
@@ -128,42 +171,91 @@ func resume() -> void:
 func stop() -> void:
 	_playing = false
 	_paused = false
-	_clear_wait()
+	clear_active_wait()
 	_apply_authority(false)
 	_cleanup_spawned()
-	_playhead = 0.0
+	_set_all_clocks(0.0)
+	_sync_playhead_from_master()
 	playhead_changed.emit(_playhead)
+
+
+## Skip to EndStatePlan for Animation / Wait / Audio (v1.1), then finish.
+func request_skip() -> void:
+	if sequence == null:
+		return
+	if not _playing:
+		play(0.0)
+	_apply_end_state_plan()
+	clear_active_wait()
+	_set_all_clocks(sequence.duration)
+	_sync_playhead_from_master()
+	_finish_playback(true)
+
+
+func begin_scoped_wait(wait: SequenceWait, track: SequenceTrack = null) -> void:
+	_clear_wait_internal(false)
+	_active_wait = wait
+	_active_wait_track = track
+	_waiting = true
+	var scope := wait.scope if wait else SequenceWait.Scope.MASTER
+	if scope == SequenceWait.Scope.TRACK and track != null:
+		_wait_paused_clock = track.effective_clock_id()
+	else:
+		_wait_paused_clock = MASTER_CLOCK
+	_clock_paused[_wait_paused_clock] = true
+	if _wait_paused_clock == MASTER_CLOCK:
+		_pause_followers_of_master(true)
+	wait_started.emit(wait)
+	match wait.wait_kind:
+		SequenceWait.WaitKind.TIMEOUT:
+			_wait_deadline = wait.timeout_sec
+		SequenceWait.WaitKind.SIGNAL:
+			var n := _wait_target(wait)
+			if n and not String(wait.signal_name).is_empty() and n.has_signal(wait.signal_name):
+				n.connect(wait.signal_name, _on_wait_signal, CONNECT_ONE_SHOT)
+				_wait_signal_connected = true
+				_wait_deadline = wait.timeout_sec if wait.timeout_sec > 0.0 else -1.0
+			else:
+				_fail_wait(wait)
+		SequenceWait.WaitKind.METHOD:
+			_wait_deadline = wait.timeout_sec if wait.timeout_sec > 0.0 else 5.0
+		SequenceWait.WaitKind.NODE_IN_RANGE:
+			_wait_deadline = wait.timeout_sec if wait.timeout_sec > 0.0 else 5.0
+
+
+func clear_active_wait() -> void:
+	_clear_wait_internal(true)
+
+
+func register_spawned(node: Node) -> void:
+	if node:
+		_spawned_nodes.append(node)
 
 
 func seek(time: float, fire_events: bool = false) -> void:
 	if sequence == null:
 		return
 	var clamped := clampf(time, 0.0, maxf(sequence.duration, 0.0))
-	var prev := _playhead
-	_playhead = clamped
+	_set_all_clocks(clamped)
+	_sync_playhead_from_master()
 	playhead_changed.emit(_playhead)
-
 	if not fire_events or not _playing:
 		_sync_clips_visual_only()
 		return
-
-	_handle_markers(prev, _playhead)
+	_handle_markers_between(_prev_clock_time.get(MASTER_CLOCK, clamped), clamped)
 	if not _playing:
 		return
-	_fire_time_triggers(prev, _playhead)
-	_update_clips(prev, _playhead)
-
+	_update_all_tracks(true)
 	if _playhead >= sequence.duration and not _waiting:
-		_playing = false
-		_apply_authority(false)
-		finished.emit()
+		_finish_playback(false)
 
 
 func seek_preview(time: float) -> void:
 	## Scrub while stopped: evaluate active clips at `time` without firing waits/triggers.
 	if sequence == null:
 		return
-	_playhead = clampf(time, 0.0, maxf(sequence.duration, 0.0))
+	_set_all_clocks(clampf(time, 0.0, maxf(sequence.duration, 0.0)))
+	_sync_playhead_from_master()
 	playhead_changed.emit(_playhead)
 	_sync_clips_visual_only()
 
@@ -228,12 +320,66 @@ func _node_from_override(ov: Variant) -> Node:
 func _clear_runtime_state() -> void:
 	_active_clip_ids.clear()
 	_fired_time_triggers.clear()
-	_clear_wait()
+	clear_active_wait()
 	_cleanup_spawned()
 	_goto_guard = 0
+	_finish_skipped = false
 
 
-func _apply_authority(active: bool) -> void:
+func _init_clocks() -> void:
+	_clock_time.clear()
+	_clock_paused.clear()
+	_clock_pause_with_master.clear()
+	_prev_clock_time.clear()
+	_clock_time[MASTER_CLOCK] = 0.0
+	_clock_paused[MASTER_CLOCK] = false
+	_clock_pause_with_master[MASTER_CLOCK] = true
+	_prev_clock_time[MASTER_CLOCK] = 0.0
+	if sequence == null:
+		return
+	for track in sequence.tracks:
+		if track == null:
+			continue
+		var cid := track.effective_clock_id()
+		if not _clock_time.has(cid):
+			_clock_time[cid] = 0.0
+			_prev_clock_time[cid] = 0.0
+			_clock_paused[cid] = false
+			# Independent clocks keep running while master waits.
+			_clock_pause_with_master[cid] = not track.is_independent()
+
+
+func _set_all_clocks(t: float) -> void:
+	if _clock_time.is_empty():
+		_init_clocks()
+	for id in _clock_time.keys():
+		_prev_clock_time[id] = _clock_time[id]
+		_clock_time[id] = t
+
+
+func _advance_clocks(delta: float) -> void:
+	for id in _clock_time.keys():
+		_prev_clock_time[id] = _clock_time[id]
+		if _clock_paused.get(id, false):
+			continue
+		_clock_time[id] = float(_clock_time[id]) + delta
+
+
+func _pause_followers_of_master(paused: bool) -> void:
+	for id in _clock_pause_with_master.keys():
+		if id == MASTER_CLOCK:
+			continue
+		if _clock_pause_with_master[id]:
+			_clock_paused[id] = paused
+
+
+func _sync_playhead_from_master() -> void:
+	_playhead = float(_clock_time.get(MASTER_CLOCK, 0.0))
+	if sequence:
+		_playhead = clampf(_playhead, 0.0, maxf(sequence.duration, 0.0))
+
+
+func _apply_authority(_active: bool) -> void:
 	if lock_input:
 		get_tree().paused = false # keep sequence running; games can read lock_input
 	# Camera lock is advisory in v1 — consumers check `lock_camera`.
@@ -246,6 +392,34 @@ func _cleanup_spawned() -> void:
 	_spawned_nodes.clear()
 
 
+func _finish_playback(skipped: bool) -> void:
+	_playing = false
+	_paused = false
+	_finish_skipped = skipped
+	clear_active_wait()
+	_apply_authority(false)
+	finished.emit(skipped)
+
+
+func _apply_end_state_plan() -> void:
+	if sequence == null:
+		return
+	for track in sequence.tracks:
+		if track == null or track.muted or _is_track_silenced(track):
+			continue
+		for clip in track.clips:
+			if clip == null:
+				continue
+			var kind := clip.effective_kind(track)
+			# v1.1 EndStatePlan: Animation / Wait / Audio only.
+			if kind != &"animation" and kind != &"wait" and kind != &"audio" and kind != &"property":
+				continue
+			var ctx = _make_context(track, clip, false)
+			var handler = _ClipRegistry.get_handler(kind)
+			if handler:
+				handler.apply_skip(ctx)
+
+
 func _sync_clips_visual_only() -> void:
 	if sequence == null:
 		return
@@ -254,9 +428,10 @@ func _sync_clips_visual_only() -> void:
 			continue
 		if _is_track_silenced(track):
 			continue
+		var t := float(_clock_time.get(track.effective_clock_id(), _playhead))
 		for clip in track.clips:
-			if clip and clip.contains_time(_playhead):
-				_apply_clip_at(track, clip, _playhead, false)
+			if clip and clip.contains_time(t):
+				_tick_clip(track, clip, t, false)
 
 
 func _is_track_silenced(track: SequenceTrack) -> bool:
@@ -270,7 +445,7 @@ func _is_track_silenced(track: SequenceTrack) -> bool:
 	return false
 
 
-func _handle_markers(prev: float, now: float) -> void:
+func _handle_markers_between(prev: float, now: float) -> void:
 	if sequence == null:
 		return
 	var crossed: Array[SequenceMarker] = []
@@ -297,13 +472,16 @@ func _goto_marker(marker_id: StringName) -> void:
 	if m == null:
 		_abort("goto target missing: %s" % String(marker_id))
 		return
-	_playhead = m.time
+	_set_all_clocks(m.time)
+	_sync_playhead_from_master()
 	playhead_changed.emit(_playhead)
 
 
-func _fire_time_triggers(prev: float, now: float) -> void:
-	if sequence == null:
+func _fire_time_triggers_master() -> void:
+	if sequence == null or _clock_paused.get(MASTER_CLOCK, false):
 		return
+	var prev := float(_prev_clock_time.get(MASTER_CLOCK, _playhead))
+	var now := float(_clock_time.get(MASTER_CLOCK, _playhead))
 	for i in sequence.triggers.size():
 		var tr: SequenceTrigger = sequence.triggers[i]
 		if tr == null or tr.fire_when != SequenceTrigger.FireWhen.AT_TIME:
@@ -313,96 +491,91 @@ func _fire_time_triggers(prev: float, now: float) -> void:
 		if prev < tr.time and now >= tr.time:
 			_fired_time_triggers[i] = true
 			_execute_trigger(tr)
+	_handle_markers_between(prev, now)
 
 
-func _update_clips(prev: float, now: float) -> void:
+func _update_all_tracks(live: bool) -> void:
 	if sequence == null:
 		return
 	for track in sequence.tracks:
 		if track == null or track.muted or _is_track_silenced(track):
 			continue
+		var cid := track.effective_clock_id()
+		# TRACK-scoped wait: this track's clock is paused — skip enter/tick.
+		if _clock_paused.get(cid, false):
+			continue
+		var prev := float(_prev_clock_time.get(cid, 0.0))
+		var now := float(_clock_time.get(cid, 0.0))
 		for clip in track.clips:
 			if clip == null:
 				continue
 			var was_in := _active_clip_ids.has(clip.id)
 			var is_in := clip.contains_time(now)
+			# Also treat edge from prev→now for clipped steps.
+			if not was_in and not is_in and prev < clip.end_time() and now >= clip.start and prev < now:
+				# Stepped over entire clip window — enter then exit.
+				_active_clip_ids[clip.id] = true
+				_on_clip_enter(track, clip)
+				_active_clip_ids.erase(clip.id)
+				_on_clip_exit(track, clip)
+				continue
 			if is_in and not was_in:
 				_active_clip_ids[clip.id] = true
 				_on_clip_enter(track, clip)
 			elif is_in and was_in:
-				_apply_clip_at(track, clip, now, true)
+				_tick_clip(track, clip, now, live)
 			elif was_in and not is_in:
 				_active_clip_ids.erase(clip.id)
 				_on_clip_exit(track, clip)
+	playhead_changed.emit(_playhead)
+
+
+func _make_context(track: SequenceTrack, clip: SequenceClip, preview: bool):
+	var ctx = _ClipContext.new()
+	ctx.player = self
+	ctx.sequence = sequence
+	ctx.track = track
+	ctx.clip = clip
+	ctx.target = _resolve_clip_target(clip)
+	ctx.clock_id = track.effective_clock_id() if track else MASTER_CLOCK
+	ctx.preview_scrub = preview
+	return ctx
 
 
 func _on_clip_enter(track: SequenceTrack, clip: SequenceClip) -> void:
 	for tr in clip.triggers:
 		if tr and tr.fire_when == SequenceTrigger.FireWhen.CLIP_ENTER:
 			_execute_trigger(tr)
-	_apply_clip_at(track, clip, _playhead, true)
-	match track.kind:
-		SequenceTrack.Kind.ANIMATION:
-			_start_animation(clip)
-		SequenceTrack.Kind.SCENE:
-			_spawn_scene(clip)
-		SequenceTrack.Kind.AUDIO:
-			_start_audio(clip)
-		SequenceTrack.Kind.CAMERA:
-			_activate_camera(clip)
-		SequenceTrack.Kind.SIGNAL:
-			_emit_clip_signal(clip)
-	# Waits pause the playhead after clip enter work (sync point).
-	if clip.wait:
-		_begin_wait(clip.wait)
+	var kind := clip.effective_kind(track)
+	var ctx = _make_context(track, clip, false)
+	var handler = _ClipRegistry.get_handler(kind)
+	if handler:
+		handler.on_enter(ctx)
+	else:
+		push_warning("SequencePlayer: unknown clip kind '%s'" % String(kind))
+	# Legacy attached wait on non-Wait clips still pauses (scope from SequenceWait).
+	if kind != &"wait" and clip.wait:
+		begin_scoped_wait(clip.wait, track)
 
 
 func _on_clip_exit(track: SequenceTrack, clip: SequenceClip) -> void:
 	for tr in clip.triggers:
 		if tr and tr.fire_when == SequenceTrigger.FireWhen.CLIP_EXIT:
 			_execute_trigger(tr)
+	var kind := clip.effective_kind(track)
+	var ctx = _make_context(track, clip, false)
+	var handler = _ClipRegistry.get_handler(kind)
+	if handler:
+		handler.on_exit(ctx)
 
 
-func _apply_clip_at(track: SequenceTrack, clip: SequenceClip, time: float, _live: bool) -> void:
-	if track.kind != SequenceTrack.Kind.PROPERTY:
-		return
-	var target := _resolve_clip_target(clip)
-	if target == null or clip.property_path.is_empty():
-		return
+func _tick_clip(track: SequenceTrack, clip: SequenceClip, time: float, live: bool) -> void:
+	var kind := clip.effective_kind(track)
+	var ctx = _make_context(track, clip, not live)
 	var local_t := (time - clip.start) * maxf(clip.rate, 0.0001)
-	var dur := maxf(clip.length, 0.0001)
-	var alpha := clampf(local_t / dur, 0.0, 1.0)
-	if clip.ease_in > 0.0 or clip.ease_out > 0.0:
-		alpha = _smooth_alpha(alpha, clip.ease_in, clip.ease_out)
-	var from_v = clip.property_from
-	var to_v = clip.property_to
-	if from_v == null or to_v == null:
-		return
-	var value = _lerp_variant(from_v, to_v, alpha)
-	target.set_indexed(clip.property_path, value)
-
-
-func _smooth_alpha(a: float, ease_in: float, ease_out: float) -> float:
-	# Lightweight smoothstep-ish blend using ease weights as strength.
-	var s := a * a * (3.0 - 2.0 * a)
-	var w := clampf(ease_in + ease_out, 0.0, 2.0) * 0.5
-	return lerpf(a, s, w)
-
-
-func _lerp_variant(from_v: Variant, to_v: Variant, alpha: float) -> Variant:
-	match typeof(from_v):
-		TYPE_FLOAT, TYPE_INT:
-			return lerpf(float(from_v), float(to_v), alpha)
-		TYPE_VECTOR2:
-			return (from_v as Vector2).lerp(to_v as Vector2, alpha)
-		TYPE_VECTOR3:
-			return (from_v as Vector3).lerp(to_v as Vector3, alpha)
-		TYPE_COLOR:
-			return (from_v as Color).lerp(to_v as Color, alpha)
-		TYPE_STRING:
-			return to_v if alpha >= 1.0 else from_v
-		_:
-			return to_v if alpha >= 1.0 else from_v
+	var handler = _ClipRegistry.get_handler(kind)
+	if handler:
+		handler.on_tick(ctx, local_t)
 
 
 func _resolve_clip_target(clip: SequenceClip) -> Node:
@@ -413,68 +586,6 @@ func _resolve_clip_target(clip: SequenceClip) -> Node:
 	if not clip.target_path.is_empty():
 		return resolve_path(clip.target_path)
 	return null
-
-
-func _start_animation(clip: SequenceClip) -> void:
-	var node := _resolve_clip_target(clip)
-	if node == null or String(clip.animation_name).is_empty():
-		return
-	if node is AnimationPlayer:
-		var ap := node as AnimationPlayer
-		ap.speed_scale = maxf(clip.rate, 0.0001)
-		ap.play(clip.animation_name)
-	elif node.has_method("play"):
-		node.call("play", clip.animation_name)
-
-
-func _spawn_scene(clip: SequenceClip) -> void:
-	if clip.packed_scene == null:
-		return
-	var parent := _resolve_clip_target(clip)
-	if parent == null:
-		parent = self
-	var inst := clip.packed_scene.instantiate()
-	parent.add_child(inst)
-	_spawned_nodes.append(inst)
-
-
-func _start_audio(clip: SequenceClip) -> void:
-	var node := _resolve_clip_target(clip)
-	if clip.audio_stream == null:
-		return
-	if node is AudioStreamPlayer:
-		var p := node as AudioStreamPlayer
-		p.stream = clip.audio_stream
-		p.pitch_scale = maxf(clip.rate, 0.0001)
-		p.play()
-	elif node is AudioStreamPlayer2D:
-		var p2 := node as AudioStreamPlayer2D
-		p2.stream = clip.audio_stream
-		p2.pitch_scale = maxf(clip.rate, 0.0001)
-		p2.play()
-	else:
-		var tmp := AudioStreamPlayer.new()
-		tmp.stream = clip.audio_stream
-		add_child(tmp)
-		tmp.play()
-		_spawned_nodes.append(tmp)
-
-
-func _activate_camera(clip: SequenceClip) -> void:
-	var cam_path := clip.camera_path if not clip.camera_path.is_empty() else clip.target_path
-	var cam := resolve_path(cam_path)
-	if cam == null and not String(clip.binding_slot).is_empty():
-		cam = resolve_slot(clip.binding_slot)
-	if cam is Camera2D:
-		(cam as Camera2D).make_current()
-	elif cam is Camera3D:
-		(cam as Camera3D).make_current()
-
-
-func _emit_clip_signal(clip: SequenceClip) -> void:
-	var node := _resolve_clip_target(clip)
-	if node and not String(clip.signal_name).is_empty() and node.has_signal(clip.signal_name):
-		node.emit_signal(clip.signal_name)
 
 
 func _execute_trigger(tr: SequenceTrigger) -> void:
@@ -499,30 +610,7 @@ func _execute_trigger(tr: SequenceTrigger) -> void:
 					target.call(tr.method_name, tr.argument)
 		SequenceTrigger.ActionKind.BUS_EVENT:
 			if not String(tr.bus_event_name).is_empty():
-				# Lightweight project-wide bus via SceneTree group meta.
 				get_tree().call_group("sequence_bus", "on_sequence_bus", tr.bus_event_name, tr.argument)
-
-
-func _begin_wait(wait: SequenceWait) -> void:
-	_clear_wait()
-	_active_wait = wait
-	_waiting = true
-	wait_started.emit(wait)
-	match wait.wait_kind:
-		SequenceWait.WaitKind.TIMEOUT:
-			_wait_deadline = wait.timeout_sec
-		SequenceWait.WaitKind.SIGNAL:
-			var n := _wait_target(wait)
-			if n and not String(wait.signal_name).is_empty() and n.has_signal(wait.signal_name):
-				n.connect(wait.signal_name, _on_wait_signal, CONNECT_ONE_SHOT)
-				_wait_signal_connected = true
-				_wait_deadline = wait.timeout_sec if wait.timeout_sec > 0.0 else -1.0
-			else:
-				_fail_wait(wait)
-		SequenceWait.WaitKind.METHOD:
-			_wait_deadline = wait.timeout_sec if wait.timeout_sec > 0.0 else 5.0
-		SequenceWait.WaitKind.NODE_IN_RANGE:
-			_wait_deadline = wait.timeout_sec if wait.timeout_sec > 0.0 else 5.0
 
 
 func _wait_target(wait: SequenceWait) -> Node:
@@ -535,7 +623,7 @@ func _wait_target(wait: SequenceWait) -> Node:
 
 func _poll_wait(delta: float) -> void:
 	if _active_wait == null:
-		_clear_wait()
+		clear_active_wait()
 		return
 	var wait := _active_wait
 	match wait.wait_kind:
@@ -584,33 +672,42 @@ func _on_wait_signal(_a: Variant = null, _b: Variant = null, _c: Variant = null,
 
 func _complete_wait() -> void:
 	var w := _active_wait
-	_clear_wait()
+	_clear_wait_internal(true)
 	if w:
 		wait_finished.emit(w)
 
 
 func _fail_wait(wait: SequenceWait) -> void:
-	_clear_wait()
+	_clear_wait_internal(true)
 	match wait.fail_action:
 		SequenceWait.FailAction.GOTO:
 			if not String(wait.fail_goto_marker_id).is_empty():
 				_goto_marker(wait.fail_goto_marker_id)
 			else:
 				_abort("wait failed with empty goto")
+		SequenceWait.FailAction.CONTINUE:
+			pass
 		_:
 			_abort("wait failed / timed out")
 
 
-func _clear_wait() -> void:
+func _clear_wait_internal(unpause: bool) -> void:
+	var paused_clock := _wait_paused_clock
 	_waiting = false
 	_active_wait = null
+	_active_wait_track = null
 	_wait_deadline = -1.0
 	_wait_signal_connected = false
+	_wait_paused_clock = &""
+	if unpause and not String(paused_clock).is_empty():
+		_clock_paused[paused_clock] = false
+		if paused_clock == MASTER_CLOCK:
+			_pause_followers_of_master(false)
 
 
 func _abort(reason: String) -> void:
 	_playing = false
 	_paused = false
-	_clear_wait()
+	clear_active_wait()
 	_apply_authority(false)
 	aborted.emit(reason)
