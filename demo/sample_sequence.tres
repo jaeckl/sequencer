@@ -1,4 +1,4 @@
-[gd_resource type="Resource" script_class="SequenceResource" load_steps=26 format=3]
+[gd_resource type="Resource" script_class="SequenceResource" load_steps=28 format=3]
 
 [ext_resource type="Script" path="res://addons/cutscene_sequencer/resources/sequence_binding.gd" id="1_7xxqf"]
 [ext_resource type="Script" path="res://addons/cutscene_sequencer/resources/sequence_marker.gd" id="2_itx27"]
@@ -9,57 +9,44 @@
 [ext_resource type="Script" path="res://addons/cutscene_sequencer/resources/sequence_trigger.gd" id="7_jcux8"]
 [ext_resource type="Script" path="res://addons/cutscene_sequencer/resources/sequence_wait.gd" id="8_sixt5"]
 
-[sub_resource type="Resource" id="Resource_dgw7a"]
+[sub_resource type="Resource" id="Resource_iwhi0"]
 script = ExtResource("1_7xxqf")
 slot_name = &"anim"
 default_path = NodePath("Actor/AnimationPlayer")
 required = true
 
-[sub_resource type="Resource" id="Resource_3t745"]
+[sub_resource type="Resource" id="Resource_inp1v"]
 script = ExtResource("1_7xxqf")
 slot_name = &"actor"
 default_path = NodePath("Actor")
 required = false
 
-[sub_resource type="Resource" id="Resource_p6cby"]
+[sub_resource type="Resource" id="Resource_2p6ne"]
 script = ExtResource("1_7xxqf")
 slot_name = &"hud"
 default_path = NodePath("Status")
 required = false
 
-[sub_resource type="Resource" id="Resource_ufg24"]
+[sub_resource type="Resource" id="Resource_ymcqt"]
 script = ExtResource("2_itx27")
 id = &"after_wait"
-time = 2.4
+time = 2.0
 goto_target_id = &""
 label = "after wait"
 
-[sub_resource type="Resource" id="Resource_nlv80"]
+[sub_resource type="Resource" id="Resource_ksk12"]
 script = ExtResource("2_itx27")
 id = &"end_beat"
-time = 5.5
+time = 7.0
 goto_target_id = &""
 label = "end"
 
-[sub_resource type="Resource" id="Resource_5nn72"]
-script = ExtResource("7_jcux8")
-fire_when = 1
-time = 0.0
-clip_id = &""
-action_kind = 1
-target_slot = &"hud"
-target_path = NodePath("")
-signal_name = &""
-method_name = &"set_text"
-bus_event_name = &""
-argument = "Pulse in"
-
-[sub_resource type="Resource" id="Resource_o2ln2"]
+[sub_resource type="Resource" id="Resource_mmfpx"]
 script = ExtResource("5_tigxk")
 id = &"pulse_in"
 clip_kind = &"animation"
 start = 0.0
-length = 1.5
+length = 1.2
 rate = 1.0
 ease_in = 0.0
 ease_out = 0.0
@@ -74,39 +61,60 @@ signal_name = &""
 property_path = ""
 property_from = null
 property_to = null
-triggers = Array[ExtResource("7_jcux8")]([SubResource("Resource_5nn72")])
+spawn_id = &""
+spawn_keep_on_skip = false
+spawn_node_name = ""
+method_name = &""
+method_argument = ""
+method_on_exit = false
+run_on_skip = false
+tween_from_current = false
+audio_bus = &""
+audio_volume_db = 0.0
+audio_fade_in = 0.0
+audio_fade_out = 0.0
+skip_fade_sec = 0.0
+triggers = Array[ExtResource("7_jcux8")]([])
 
-[sub_resource type="Resource" id="Resource_qleu1"]
-script = ExtResource("7_jcux8")
-fire_when = 1
-time = 0.0
-clip_id = &""
-action_kind = 1
-target_slot = &"hud"
+[sub_resource type="Resource" id="Resource_2yoj5"]
+script = ExtResource("5_tigxk")
+id = &"hud_method"
+clip_kind = &"method"
+start = 0.1
+length = 0.2
+rate = 1.0
+ease_in = 0.0
+ease_out = 0.0
+soft_cut = true
+hard_cut = false
+binding_slot = &"hud"
 target_path = NodePath("")
+animation_name = &""
+camera_path = NodePath("")
 signal_name = &""
+property_path = ""
+property_from = null
+property_to = null
+spawn_id = &""
+spawn_keep_on_skip = false
+spawn_node_name = ""
 method_name = &"set_text"
-bus_event_name = &""
-argument = "Waiting…"
+method_argument = "Method clip"
+method_on_exit = false
+run_on_skip = false
+tween_from_current = false
+audio_bus = &""
+audio_volume_db = 0.0
+audio_fade_in = 0.0
+audio_fade_out = 0.0
+skip_fade_sec = 0.0
+triggers = Array[ExtResource("7_jcux8")]([])
 
-[sub_resource type="Resource" id="Resource_0j8sm"]
-script = ExtResource("7_jcux8")
-fire_when = 2
-time = 0.0
-clip_id = &""
-action_kind = 1
-target_slot = &"hud"
-target_path = NodePath("")
-signal_name = &""
-method_name = &"set_text"
-bus_event_name = &""
-argument = "Wait done"
-
-[sub_resource type="Resource" id="Resource_4t3t6"]
+[sub_resource type="Resource" id="Resource_1im0w"]
 script = ExtResource("8_sixt5")
 wait_kind = 3
 scope = 0
-timeout_sec = 0.75
+timeout_sec = 0.6
 target_slot = &""
 target_path = NodePath("")
 signal_name = &""
@@ -117,12 +125,12 @@ range_distance = 1.0
 fail_action = 0
 fail_goto_marker_id = &""
 
-[sub_resource type="Resource" id="Resource_cggei"]
+[sub_resource type="Resource" id="Resource_h25ht"]
 script = ExtResource("5_tigxk")
 id = &"gate_wait"
 clip_kind = &"wait"
-start = 1.5
-length = 0.9
+start = 1.2
+length = 0.8
 rate = 1.0
 ease_in = 0.0
 ease_out = 0.0
@@ -136,14 +144,95 @@ signal_name = &""
 property_path = ""
 property_from = null
 property_to = null
-wait = SubResource("Resource_4t3t6")
-triggers = Array[ExtResource("7_jcux8")]([SubResource("Resource_qleu1"), SubResource("Resource_0j8sm")])
+spawn_id = &""
+spawn_keep_on_skip = false
+spawn_node_name = ""
+method_name = &""
+method_argument = ""
+method_on_exit = false
+run_on_skip = false
+tween_from_current = false
+audio_bus = &""
+audio_volume_db = 0.0
+audio_fade_in = 0.0
+audio_fade_out = 0.0
+skip_fade_sec = 0.0
+wait = SubResource("Resource_1im0w")
+triggers = Array[ExtResource("7_jcux8")]([])
 
-[sub_resource type="Resource" id="Resource_7c7xv"]
+[sub_resource type="Resource" id="Resource_7s12n"]
+script = ExtResource("5_tigxk")
+id = &"fade_tween"
+clip_kind = &"tween"
+start = 2.1
+length = 1.0
+rate = 1.0
+ease_in = 0.0
+ease_out = 0.0
+soft_cut = true
+hard_cut = false
+binding_slot = &"actor"
+target_path = NodePath("")
+animation_name = &""
+camera_path = NodePath("")
+signal_name = &""
+property_path = "modulate"
+property_from = Color(1, 1, 1, 1)
+property_to = Color(0.6, 0.85, 1, 1)
+spawn_id = &""
+spawn_keep_on_skip = false
+spawn_node_name = ""
+method_name = &""
+method_argument = ""
+method_on_exit = false
+run_on_skip = false
+tween_from_current = true
+audio_bus = &""
+audio_volume_db = 0.0
+audio_fade_in = 0.0
+audio_fade_out = 0.0
+skip_fade_sec = 0.0
+triggers = Array[ExtResource("7_jcux8")]([])
+
+[sub_resource type="Resource" id="Resource_1bu4j"]
+script = ExtResource("5_tigxk")
+id = &"beat_emit"
+clip_kind = &"signal"
+start = 3.2
+length = 0.25
+rate = 1.0
+ease_in = 0.0
+ease_out = 0.0
+soft_cut = true
+hard_cut = false
+binding_slot = &"actor"
+target_path = NodePath("")
+animation_name = &""
+camera_path = NodePath("")
+signal_name = &"beat"
+property_path = ""
+property_from = null
+property_to = null
+spawn_id = &""
+spawn_keep_on_skip = false
+spawn_node_name = ""
+method_name = &""
+method_argument = ""
+method_on_exit = false
+run_on_skip = false
+tween_from_current = false
+audio_bus = &""
+audio_volume_db = 0.0
+audio_fade_in = 0.0
+audio_fade_out = 0.0
+skip_fade_sec = 0.0
+triggers = Array[ExtResource("7_jcux8")]([])
+
+[sub_resource type="Resource" id="Resource_a1ppg"]
 script = ExtResource("5_tigxk")
 id = &"pulse_out"
 clip_kind = &"animation"
-start = 2.5
+start = 3.6
 length = 1.5
 rate = 1.0
 ease_in = 0.0
@@ -159,9 +248,22 @@ signal_name = &""
 property_path = ""
 property_from = null
 property_to = null
+spawn_id = &""
+spawn_keep_on_skip = false
+spawn_node_name = ""
+method_name = &""
+method_argument = ""
+method_on_exit = false
+run_on_skip = false
+tween_from_current = false
+audio_bus = &""
+audio_volume_db = 0.0
+audio_fade_in = 0.0
+audio_fade_out = 0.0
+skip_fade_sec = 0.0
 triggers = Array[ExtResource("7_jcux8")]([])
 
-[sub_resource type="Resource" id="Resource_u2ixm"]
+[sub_resource type="Resource" id="Resource_hoa58"]
 script = ExtResource("4_rthov")
 name = "Actor"
 kind = 0
@@ -169,14 +271,94 @@ layer_mode = 0
 clock_id = &""
 muted = false
 solo = false
-clips = Array[ExtResource("5_tigxk")]([SubResource("Resource_o2ln2"), SubResource("Resource_cggei"), SubResource("Resource_7c7xv")])
+clips = Array[ExtResource("5_tigxk")]([SubResource("Resource_mmfpx"), SubResource("Resource_2yoj5"), SubResource("Resource_h25ht"), SubResource("Resource_7s12n"), SubResource("Resource_1bu4j"), SubResource("Resource_a1ppg")])
 
-[sub_resource type="Resource" id="Resource_qydsn"]
+[sub_resource type="Resource" id="Resource_2wfk2"]
+script = ExtResource("5_tigxk")
+id = &"spawn_fx"
+clip_kind = &"spawn"
+start = 2.0
+length = 0.35
+rate = 1.0
+ease_in = 0.0
+ease_out = 0.0
+soft_cut = true
+hard_cut = false
+binding_slot = &"actor"
+target_path = NodePath("")
+animation_name = &""
+packed_scene = ExtResource("6_3ceu1")
+camera_path = NodePath("")
+signal_name = &""
+property_path = ""
+property_from = null
+property_to = null
+spawn_id = &"fx_orb"
+spawn_keep_on_skip = false
+spawn_node_name = "FxOrb"
+method_name = &""
+method_argument = ""
+method_on_exit = false
+run_on_skip = false
+tween_from_current = false
+audio_bus = &""
+audio_volume_db = 0.0
+audio_fade_in = 0.0
+audio_fade_out = 0.0
+skip_fade_sec = 0.0
+triggers = Array[ExtResource("7_jcux8")]([])
+
+[sub_resource type="Resource" id="Resource_62grq"]
+script = ExtResource("5_tigxk")
+id = &"respawn_fx"
+clip_kind = &"respawn"
+start = 4.5
+length = 0.35
+rate = 1.0
+ease_in = 0.0
+ease_out = 0.0
+soft_cut = true
+hard_cut = false
+binding_slot = &"actor"
+target_path = NodePath("")
+animation_name = &""
+packed_scene = ExtResource("6_3ceu1")
+camera_path = NodePath("")
+signal_name = &""
+property_path = ""
+property_from = null
+property_to = null
+spawn_id = &"fx_orb"
+spawn_keep_on_skip = false
+spawn_node_name = ""
+method_name = &""
+method_argument = ""
+method_on_exit = false
+run_on_skip = false
+tween_from_current = false
+audio_bus = &""
+audio_volume_db = 0.0
+audio_fade_in = 0.0
+audio_fade_out = 0.0
+skip_fade_sec = 0.0
+triggers = Array[ExtResource("7_jcux8")]([])
+
+[sub_resource type="Resource" id="Resource_8qb6h"]
+script = ExtResource("4_rthov")
+name = "FX"
+kind = 1
+layer_mode = 0
+clock_id = &""
+muted = false
+solo = false
+clips = Array[ExtResource("5_tigxk")]([SubResource("Resource_2wfk2"), SubResource("Resource_62grq")])
+
+[sub_resource type="Resource" id="Resource_t2ymg"]
 script = ExtResource("5_tigxk")
 id = &"bed"
 clip_kind = &"audio"
 start = 0.0
-length = 6.0
+length = 8.0
 rate = 1.0
 ease_in = 0.0
 ease_out = 0.0
@@ -190,9 +372,22 @@ signal_name = &""
 property_path = ""
 property_from = null
 property_to = null
+spawn_id = &""
+spawn_keep_on_skip = false
+spawn_node_name = ""
+method_name = &""
+method_argument = ""
+method_on_exit = false
+run_on_skip = false
+tween_from_current = false
+audio_bus = &""
+audio_volume_db = -6.0
+audio_fade_in = 0.0
+audio_fade_out = 0.0
+skip_fade_sec = 0.0
 triggers = Array[ExtResource("7_jcux8")]([])
 
-[sub_resource type="Resource" id="Resource_2iwc6"]
+[sub_resource type="Resource" id="Resource_61wu1"]
 script = ExtResource("4_rthov")
 name = "AudioBed"
 kind = 2
@@ -200,25 +395,12 @@ layer_mode = 2
 clock_id = &""
 muted = false
 solo = false
-clips = Array[ExtResource("5_tigxk")]([SubResource("Resource_qydsn")])
+clips = Array[ExtResource("5_tigxk")]([SubResource("Resource_t2ymg")])
 
-[sub_resource type="Resource" id="Resource_ae1vr"]
+[sub_resource type="Resource" id="Resource_nxpcn"]
 script = ExtResource("7_jcux8")
 fire_when = 0
-time = 4.5
-clip_id = &""
-action_kind = 0
-target_slot = &"actor"
-target_path = NodePath("")
-signal_name = &"beat"
-method_name = &""
-bus_event_name = &""
-argument = ""
-
-[sub_resource type="Resource" id="Resource_5c5ol"]
-script = ExtResource("7_jcux8")
-fire_when = 0
-time = 5.0
+time = 5.5
 clip_id = &""
 action_kind = 1
 target_slot = &"hud"
@@ -231,9 +413,9 @@ argument = "Finale"
 [resource]
 script = ExtResource("3_af5l7")
 title = "Demo Pulse"
-duration = 6.0
-tracks = Array[ExtResource("4_rthov")]([SubResource("Resource_u2ixm"), SubResource("Resource_2iwc6")])
-markers = Array[ExtResource("2_itx27")]([SubResource("Resource_ufg24"), SubResource("Resource_nlv80")])
-bindings = Array[ExtResource("1_7xxqf")]([SubResource("Resource_dgw7a"), SubResource("Resource_3t745"), SubResource("Resource_p6cby")])
+duration = 8.0
+tracks = Array[ExtResource("4_rthov")]([SubResource("Resource_hoa58"), SubResource("Resource_8qb6h"), SubResource("Resource_61wu1")])
+markers = Array[ExtResource("2_itx27")]([SubResource("Resource_ymcqt"), SubResource("Resource_ksk12")])
+bindings = Array[ExtResource("1_7xxqf")]([SubResource("Resource_iwhi0"), SubResource("Resource_inp1v"), SubResource("Resource_2p6ne")])
 waits = Array[ExtResource("8_sixt5")]([])
-triggers = Array[ExtResource("7_jcux8")]([SubResource("Resource_ae1vr"), SubResource("Resource_5c5ol")])
+triggers = Array[ExtResource("7_jcux8")]([SubResource("Resource_nxpcn")])
