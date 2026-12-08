@@ -1,7 +1,7 @@
 @tool
 class_name SequenceWait
 extends Resource
-## Sync wait: pause the sequence until a condition, with fail → goto or abort.
+## Sync wait: pause a scoped clock until a condition, with fail → goto / abort / continue.
 
 enum WaitKind {
 	SIGNAL,
@@ -13,9 +13,18 @@ enum WaitKind {
 enum FailAction {
 	ABORT,
 	GOTO,
+	CONTINUE,
+}
+
+enum Scope {
+	## Pause master clock (and clocks with pause_with_master). Today's default.
+	MASTER,
+	## Pause only the waiting track's clock; other clocks keep running.
+	TRACK,
 }
 
 @export var wait_kind: WaitKind = WaitKind.TIMEOUT
+@export var scope: Scope = Scope.MASTER
 @export var timeout_sec: float = 5.0
 ## Binding slot or absolute NodePath for the emitter / target node.
 @export var target_slot: StringName = &""
