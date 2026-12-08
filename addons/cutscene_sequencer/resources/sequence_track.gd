@@ -13,7 +13,7 @@ enum Kind {
 }
 
 @export var name: String = "Track"
-@export var kind: Kind = Kind.PROPERTY
+@export var kind: Kind = Kind.ANIMATION
 @export var muted: bool = false
 @export var solo: bool = false
 @export var clips: Array[SequenceClip] = []

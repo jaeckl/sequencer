@@ -2,8 +2,10 @@
 extends VBoxContainer
 ## Bottom-dock Sequencer: multi-track timeline, scrub, play, markers, bindings.
 
+const IMPORT_DIALOG_SCRIPT := preload("res://addons/cutscene_sequencer/editor/animation_import_dialog.gd")
+
 const LANE_H_MIN := 44.0
-const LANE_H_MAX := 84.0
+const LANE_H_MAX := 96.0
 const LANE_PAD_BOTTOM := 12.0
 const HEADER_W := 176
 const INSPECTOR_MIN_W := 240
@@ -45,6 +47,7 @@ var _inspector_title: Label
 var _inspector_body: VBoxContainer
 var _clip_style: StyleBoxFlat
 var _clip_handle_style: StyleBoxFlat
+var _import_dialog: AcceptDialog
 
 
 func setup(plugin: EditorPlugin) -> void:
@@ -92,16 +95,19 @@ func _build_ui() -> void:
 	_add_tb_btn(toolbar, "Stop", stop_playback)
 	toolbar.add_child(VSeparator.new())
 	_add_tb_btn(toolbar, "+Track", add_track)
-	_add_tb_btn(toolbar, "+Clip", add_clip_to_selected)
+	_add_tb_btn(toolbar, "Import anim…", open_animation_import)
 	_add_tb_btn(toolbar, "+Marker", add_marker_at_playhead)
 	_add_tb_btn(toolbar, "+Slot", add_binding_slot)
-	_add_tb_btn(toolbar, "Bake stub", bake_selection_stub)
 	_playhead_label = Label.new()
 	_playhead_label.text = "t=0.00"
 	toolbar.add_child(_playhead_label)
 	_binding_label = Label.new()
 	_binding_label.text = "bindings: —"
 	toolbar.add_child(_binding_label)
+
+	_import_dialog = IMPORT_DIALOG_SCRIPT.new()
+	_import_dialog.import_requested.connect(_on_animation_import)
+	add_child(_import_dialog)
 
 	_main_split = HSplitContainer.new()
 	_main_split.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -281,7 +287,10 @@ func _resize_timeline() -> void:
 	var content_w := HEADER_W + dur * _px_per_sec + 160.0
 	var avail := Vector2.ZERO
 	if _timeline_scroll:
-		avail = _timeline_scroll.size - _timeline_scroll.get_theme_stylebox(&"panel").get_minimum_size()
+		avail = _timeline_scroll.size
+		var panel_sb := _timeline_scroll.get_theme_stylebox(&"panel")
+		if panel_sb:
+			avail -= panel_sb.get_minimum_size()
 	if avail.x <= 1.0 or avail.y <= 1.0:
 		_lane_h = LANE_H_MIN
 		_timeline.custom_minimum_size = Vector2(content_w, RULER_H + tracks * _lane_h + LANE_PAD_BOTTOM)
@@ -317,8 +326,8 @@ func new_sequence() -> void:
 	seq.title = "New Sequence"
 	seq.duration = 5.0
 	var track := SequenceTrack.new()
-	track.name = "Property"
-	track.kind = SequenceTrack.Kind.PROPERTY
+	track.name = "Animation"
+	track.kind = SequenceTrack.Kind.ANIMATION
 	seq.tracks.append(track)
 	set_sequence(seq)
 	_seq_path_edit.text = ""
@@ -380,37 +389,74 @@ func add_track() -> void:
 	if _sequence == null:
 		new_sequence()
 	var t := SequenceTrack.new()
-	t.name = "Track %d" % (_sequence.tracks.size() + 1)
-	t.kind = SequenceTrack.Kind.PROPERTY
+	t.name = "Animation %d" % (_sequence.tracks.size() + 1)
+	t.kind = SequenceTrack.Kind.ANIMATION
 	_sequence.tracks.append(t)
 	_resize_timeline()
 	_timeline.queue_redraw()
 	_mark_dirty()
 
 
-func add_clip_to_selected() -> void:
+func open_animation_import() -> void:
 	if _sequence == null:
-		return
+		new_sequence()
+	var start_path := "res://demo/anim_source.tscn"
+	if not ResourceLoader.exists(start_path):
+		start_path = "res://"
+	_import_dialog.popup_import(start_path if ResourceLoader.exists(start_path) else "")
+
+
+func _on_animation_import(packed_scene: PackedScene, scene_path: String, ap_path: NodePath, animation_name: StringName, length: float) -> void:
+	if _sequence == null:
+		new_sequence()
 	var track := _selected_track
-	if track == null and _sequence.tracks.size() > 0:
-		track = _sequence.tracks[0]
+	if track == null or track.kind != SequenceTrack.Kind.ANIMATION:
+		track = null
+		for t in _sequence.tracks:
+			if t and t.kind == SequenceTrack.Kind.ANIMATION:
+				track = t
+				break
 	if track == null:
-		return
+		track = SequenceTrack.new()
+		track.name = "Animation"
+		track.kind = SequenceTrack.Kind.ANIMATION
+		_sequence.tracks.append(track)
+	_selected_track = track
+
 	var clip := SequenceClip.new()
-	clip.id = StringName("clip_%d" % Time.get_ticks_msec())
+	clip.id = StringName("anim_%s_%d" % [String(animation_name), Time.get_ticks_msec()])
 	clip.start = _player.get_playhead() if _player else 0.0
-	clip.length = 1.0
-	clip.property_path = "modulate"
-	clip.property_from = Color.WHITE
-	clip.property_to = Color(1, 0.4, 0.2, 1)
-	if _sequence.bindings.size() > 0:
-		clip.binding_slot = _sequence.bindings[0].slot_name
+	clip.length = maxf(length, 0.05)
+	clip.packed_scene = packed_scene
+	clip.animation_name = animation_name
+	clip.target_path = ap_path
+
+	var slot_name := &"anim"
+	var has_slot := false
+	for b in _sequence.bindings:
+		if b and b.slot_name == slot_name:
+			has_slot = true
+			break
+	if not has_slot:
+		var binding := SequenceBinding.new()
+		binding.slot_name = slot_name
+		binding.default_path = NodePath("Actor/AnimationPlayer")
+		binding.required = true
+		_sequence.bindings.append(binding)
+	clip.binding_slot = slot_name
+
 	track.clips.append(clip)
 	_selected_clip = clip
 	_selected_marker = null
+	_sequence.duration = maxf(_sequence.duration, clip.end_time() + 0.5)
+	_resize_timeline()
 	_timeline.queue_redraw()
 	_refresh_inspector()
+	_update_binding_status()
 	_mark_dirty()
+	if _seq_path_edit and _seq_path_edit.text.is_empty():
+		_seq_path_edit.text = "res://demo/sample_sequence.tres"
+	push_warning("Sequencer: imported '%s' from %s (AP %s) — bind slot 'anim' to an AnimationPlayer that has this animation." % [String(animation_name), scene_path, String(ap_path)])
 
 
 func add_marker_at_playhead() -> void:
@@ -436,35 +482,6 @@ func add_binding_slot() -> void:
 	_sequence.bindings.append(b)
 	_refresh_inspector()
 	_update_binding_status()
-	_mark_dirty()
-
-
-func bake_selection_stub() -> void:
-	if _sequence == null:
-		return
-	var root := _edited_scene_root()
-	var ap: AnimationPlayer = null
-	if root:
-		ap = _find_first_animation_player(root)
-	if ap == null:
-		push_warning("Sequencer bake: no AnimationPlayer — creating stub clip only")
-	var track := _selected_track
-	if track == null:
-		if _sequence.tracks.is_empty():
-			add_track()
-		track = _sequence.tracks[0]
-	var clip := SequenceClip.new()
-	clip.id = StringName("baked_%d" % Time.get_ticks_msec())
-	clip.start = _player.get_playhead() if _player else 0.0
-	clip.length = 1.0
-	clip.animation_name = &"(bake stub)"
-	if ap and root:
-		clip.target_path = root.get_path_to(ap)
-		track.kind = SequenceTrack.Kind.ANIMATION
-	track.clips.append(clip)
-	_selected_clip = clip
-	_timeline.queue_redraw()
-	_refresh_inspector()
 	_mark_dirty()
 
 
@@ -659,12 +676,13 @@ func _draw_clip(c: Control, clip: SequenceClip, track: SequenceTrack, y: float, 
 	c.draw_style_box(_clip_handle_style, Rect2(rect.end.x - 4.0 - hw, hy, hw, hh))
 
 	var text := String(clip.id)
-	if not clip.property_path.is_empty():
-		text = clip.property_path
-	elif not String(clip.animation_name).is_empty():
+	if not String(clip.animation_name).is_empty():
 		text = String(clip.animation_name)
 	elif not String(clip.signal_name).is_empty():
 		text = String(clip.signal_name)
+	elif not clip.property_path.is_empty():
+		text = clip.property_path
+
 	var text_col := _theme_color(&"font_color", &"Editor", Color.WHITE)
 	if track.muted:
 		text_col = _theme_color(&"font_disabled_color", &"Editor", text_col.darkened(0.3))
@@ -832,11 +850,23 @@ func _refresh_inspector() -> void:
 		_add_insp_float("length", _selected_clip.length, func(v): _selected_clip.length = v)
 		_add_insp_float("rate", _selected_clip.rate, func(v): _selected_clip.rate = v)
 		_add_insp_line("binding_slot", String(_selected_clip.binding_slot), func(v): _selected_clip.binding_slot = StringName(v))
-		_add_insp_line("target_path", String(_selected_clip.target_path), func(v): _selected_clip.target_path = NodePath(v))
-		_add_insp_line("property_path", _selected_clip.property_path, func(v): _selected_clip.property_path = v)
 		_add_insp_line("animation_name", String(_selected_clip.animation_name), func(v): _selected_clip.animation_name = StringName(v))
+		_add_insp_line("ap_path", String(_selected_clip.target_path), func(v): _selected_clip.target_path = NodePath(v))
+		var scene_path := ""
+		if _selected_clip.packed_scene:
+			scene_path = _selected_clip.packed_scene.resource_path
+		_add_insp_line("packed_scene", scene_path, func(v):
+			if ResourceLoader.exists(v):
+				var res := load(v)
+				if res is PackedScene:
+					_selected_clip.packed_scene = res
+		)
 		_add_insp_line("signal_name", String(_selected_clip.signal_name), func(v): _selected_clip.signal_name = StringName(v))
 		_add_wait_button(_selected_clip)
+		var reimport := Button.new()
+		reimport.text = "Import anim…"
+		reimport.pressed.connect(open_animation_import)
+		_inspector_body.add_child(reimport)
 	elif _selected_marker:
 		_inspector_title.text = "Marker"
 		_add_insp_line("id", String(_selected_marker.id), func(v): _selected_marker.id = StringName(v))
@@ -914,11 +944,24 @@ func _add_insp_track_kind(track: SequenceTrack) -> void:
 	lab.text = "kind"
 	lab.custom_minimum_size = Vector2(100, 0)
 	var opt := OptionButton.new()
-	for k in ["animation", "scene", "audio", "camera", "signal", "property"]:
-		opt.add_item(k)
-	opt.select(int(track.kind))
+	# V1 authoring kinds first; property kept as legacy stub only.
+	var kinds: Array = [
+		["animation", SequenceTrack.Kind.ANIMATION],
+		["scene", SequenceTrack.Kind.SCENE],
+		["audio", SequenceTrack.Kind.AUDIO],
+		["camera", SequenceTrack.Kind.CAMERA],
+		["signal", SequenceTrack.Kind.SIGNAL],
+		["property (legacy)", SequenceTrack.Kind.PROPERTY],
+	]
+	var select_i := 0
+	for i in kinds.size():
+		opt.add_item(kinds[i][0])
+		opt.set_item_metadata(i, kinds[i][1])
+		if kinds[i][1] == track.kind:
+			select_i = i
+	opt.select(select_i)
 	opt.item_selected.connect(func(i):
-		track.kind = i as SequenceTrack.Kind
+		track.kind = opt.get_item_metadata(i) as SequenceTrack.Kind
 		_mark_dirty()
 		_timeline.queue_redraw()
 	)

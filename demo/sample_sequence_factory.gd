@@ -1,6 +1,6 @@
 class_name SampleSequenceFactory
 extends RefCounted
-## Builds the demo SequenceResource in code (also used to write sample_sequence.tres).
+## Builds the demo SequenceResource: PackedScene animation clips + wait/triggers.
 
 
 static func build() -> SequenceResource:
@@ -8,11 +8,17 @@ static func build() -> SequenceResource:
 	seq.title = "Demo Pulse"
 	seq.duration = 6.0
 
-	var binding := SequenceBinding.new()
-	binding.slot_name = &"actor"
-	binding.default_path = NodePath("Actor")
-	binding.required = true
-	seq.bindings.append(binding)
+	var anim_binding := SequenceBinding.new()
+	anim_binding.slot_name = &"anim"
+	anim_binding.default_path = NodePath("Actor/AnimationPlayer")
+	anim_binding.required = true
+	seq.bindings.append(anim_binding)
+
+	var actor_binding := SequenceBinding.new()
+	actor_binding.slot_name = &"actor"
+	actor_binding.default_path = NodePath("Actor")
+	actor_binding.required = false
+	seq.bindings.append(actor_binding)
 
 	var status_binding := SequenceBinding.new()
 	status_binding.slot_name = &"hud"
@@ -20,21 +26,23 @@ static func build() -> SequenceResource:
 	status_binding.required = false
 	seq.bindings.append(status_binding)
 
-	var prop_track := SequenceTrack.new()
-	prop_track.name = "Color"
-	prop_track.kind = SequenceTrack.Kind.PROPERTY
+	var source: PackedScene = null
+	if ResourceLoader.exists("res://demo/anim_source.tscn"):
+		source = load("res://demo/anim_source.tscn") as PackedScene
+
+	var anim_track := SequenceTrack.new()
+	anim_track.name = "Actor anim"
+	anim_track.kind = SequenceTrack.Kind.ANIMATION
 
 	var clip_a := SequenceClip.new()
 	clip_a.id = &"pulse_in"
 	clip_a.start = 0.0
 	clip_a.length = 1.5
 	clip_a.rate = 1.0
-	clip_a.ease_in = 0.5
-	clip_a.ease_out = 0.5
-	clip_a.binding_slot = &"actor"
-	clip_a.property_path = "modulate"
-	clip_a.property_from = Color.WHITE
-	clip_a.property_to = Color(1.0, 0.35, 0.2, 1.0)
+	clip_a.binding_slot = &"anim"
+	clip_a.animation_name = &"pulse"
+	clip_a.target_path = NodePath("AnimationPlayer")
+	clip_a.packed_scene = source
 
 	var wait := SequenceWait.new()
 	wait.wait_kind = SequenceWait.WaitKind.TIMEOUT
@@ -57,19 +65,19 @@ static func build() -> SequenceResource:
 	exit_trigger.argument = "Pulse out"
 	clip_a.triggers.append(exit_trigger)
 
-	prop_track.clips.append(clip_a)
+	anim_track.clips.append(clip_a)
 
 	var clip_b := SequenceClip.new()
 	clip_b.id = &"pulse_out"
 	clip_b.start = 2.5
 	clip_b.length = 1.5
-	clip_b.binding_slot = &"actor"
-	clip_b.property_path = "modulate"
-	clip_b.property_from = Color(1.0, 0.35, 0.2, 1.0)
-	clip_b.property_to = Color.WHITE
-	prop_track.clips.append(clip_b)
+	clip_b.binding_slot = &"anim"
+	clip_b.animation_name = &"pulse_out"
+	clip_b.target_path = NodePath("AnimationPlayer")
+	clip_b.packed_scene = source
+	anim_track.clips.append(clip_b)
 
-	seq.tracks.append(prop_track)
+	seq.tracks.append(anim_track)
 
 	var signal_track := SequenceTrack.new()
 	signal_track.name = "Signals"

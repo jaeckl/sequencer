@@ -1,0 +1,184 @@
+[gd_resource type="Resource" script_class="SequenceResource" load_steps=23 format=3]
+
+[ext_resource type="Script" path="res://addons/cutscene_sequencer/resources/sequence_binding.gd" id="1_7xxqf"]
+[ext_resource type="Script" path="res://addons/cutscene_sequencer/resources/sequence_marker.gd" id="2_itx27"]
+[ext_resource type="Script" path="res://addons/cutscene_sequencer/resources/sequence_resource.gd" id="3_af5l7"]
+[ext_resource type="Script" path="res://addons/cutscene_sequencer/resources/sequence_track.gd" id="4_rthov"]
+[ext_resource type="Script" path="res://addons/cutscene_sequencer/resources/sequence_clip.gd" id="5_tigxk"]
+[ext_resource type="PackedScene" path="res://demo/anim_source.tscn" id="6_3ceu1"]
+[ext_resource type="Script" path="res://addons/cutscene_sequencer/resources/sequence_trigger.gd" id="7_jcux8"]
+[ext_resource type="Script" path="res://addons/cutscene_sequencer/resources/sequence_wait.gd" id="8_sixt5"]
+
+[sub_resource type="Resource" id="Resource_68ygy"]
+script = ExtResource("1_7xxqf")
+slot_name = &"anim"
+default_path = NodePath("Actor/AnimationPlayer")
+required = true
+
+[sub_resource type="Resource" id="Resource_1q8gg"]
+script = ExtResource("1_7xxqf")
+slot_name = &"actor"
+default_path = NodePath("Actor")
+required = false
+
+[sub_resource type="Resource" id="Resource_1rabj"]
+script = ExtResource("1_7xxqf")
+slot_name = &"hud"
+default_path = NodePath("Status")
+required = false
+
+[sub_resource type="Resource" id="Resource_mu5qb"]
+script = ExtResource("2_itx27")
+id = &"after_wait"
+time = 2.4
+goto_target_id = &""
+label = "after wait"
+
+[sub_resource type="Resource" id="Resource_e4idj"]
+script = ExtResource("2_itx27")
+id = &"end_beat"
+time = 5.5
+goto_target_id = &""
+label = "end"
+
+[sub_resource type="Resource" id="Resource_cjquj"]
+script = ExtResource("7_jcux8")
+fire_when = 1
+time = 0.0
+clip_id = &""
+action_kind = 1
+target_slot = &"hud"
+target_path = NodePath("")
+signal_name = &""
+method_name = &"set_text"
+bus_event_name = &""
+argument = "Waiting…"
+
+[sub_resource type="Resource" id="Resource_qbyf0"]
+script = ExtResource("7_jcux8")
+fire_when = 2
+time = 0.0
+clip_id = &""
+action_kind = 1
+target_slot = &"hud"
+target_path = NodePath("")
+signal_name = &""
+method_name = &"set_text"
+bus_event_name = &""
+argument = "Pulse out"
+
+[sub_resource type="Resource" id="Resource_pky07"]
+script = ExtResource("8_sixt5")
+wait_kind = 3
+timeout_sec = 0.75
+target_slot = &""
+target_path = NodePath("")
+signal_name = &""
+method_name = &""
+other_slot = &""
+other_path = NodePath("")
+range_distance = 1.0
+fail_action = 0
+fail_goto_marker_id = &""
+
+[sub_resource type="Resource" id="Resource_wuddu"]
+script = ExtResource("5_tigxk")
+id = &"pulse_in"
+start = 0.0
+length = 1.5
+rate = 1.0
+ease_in = 0.0
+ease_out = 0.0
+soft_cut = true
+hard_cut = false
+binding_slot = &"anim"
+target_path = NodePath("AnimationPlayer")
+animation_name = &"pulse"
+packed_scene = ExtResource("6_3ceu1")
+camera_path = NodePath("")
+signal_name = &""
+property_path = ""
+property_from = null
+property_to = null
+wait = SubResource("Resource_pky07")
+triggers = Array[ExtResource("7_jcux8")]([SubResource("Resource_cjquj"), SubResource("Resource_qbyf0")])
+
+[sub_resource type="Resource" id="Resource_pbgtj"]
+script = ExtResource("5_tigxk")
+id = &"pulse_out"
+start = 2.5
+length = 1.5
+rate = 1.0
+ease_in = 0.0
+ease_out = 0.0
+soft_cut = true
+hard_cut = false
+binding_slot = &"anim"
+target_path = NodePath("AnimationPlayer")
+animation_name = &"pulse_out"
+packed_scene = ExtResource("6_3ceu1")
+camera_path = NodePath("")
+signal_name = &""
+property_path = ""
+property_from = null
+property_to = null
+triggers = Array[ExtResource("7_jcux8")]([])
+
+[sub_resource type="Resource" id="Resource_k6ey6"]
+script = ExtResource("4_rthov")
+name = "Actor anim"
+kind = 0
+muted = false
+solo = false
+clips = Array[ExtResource("5_tigxk")]([SubResource("Resource_wuddu"), SubResource("Resource_pbgtj")])
+
+[sub_resource type="Resource" id="Resource_88lk2"]
+script = ExtResource("5_tigxk")
+id = &"beat"
+start = 4.5
+length = 0.2
+rate = 1.0
+ease_in = 0.0
+ease_out = 0.0
+soft_cut = true
+hard_cut = false
+binding_slot = &"actor"
+target_path = NodePath("")
+animation_name = &""
+camera_path = NodePath("")
+signal_name = &"beat"
+property_path = ""
+property_from = null
+property_to = null
+triggers = Array[ExtResource("7_jcux8")]([])
+
+[sub_resource type="Resource" id="Resource_nkhrc"]
+script = ExtResource("4_rthov")
+name = "Signals"
+kind = 4
+muted = false
+solo = false
+clips = Array[ExtResource("5_tigxk")]([SubResource("Resource_88lk2")])
+
+[sub_resource type="Resource" id="Resource_b408f"]
+script = ExtResource("7_jcux8")
+fire_when = 0
+time = 5.0
+clip_id = &""
+action_kind = 1
+target_slot = &"hud"
+target_path = NodePath("")
+signal_name = &""
+method_name = &"set_text"
+bus_event_name = &""
+argument = "Finale"
+
+[resource]
+script = ExtResource("3_af5l7")
+title = "Demo Pulse"
+duration = 6.0
+tracks = Array[ExtResource("4_rthov")]([SubResource("Resource_k6ey6"), SubResource("Resource_nkhrc")])
+markers = Array[ExtResource("2_itx27")]([SubResource("Resource_mu5qb"), SubResource("Resource_e4idj")])
+bindings = Array[ExtResource("1_7xxqf")]([SubResource("Resource_68ygy"), SubResource("Resource_1q8gg"), SubResource("Resource_1rabj")])
+waits = Array[ExtResource("8_sixt5")]([])
+triggers = Array[ExtResource("7_jcux8")]([SubResource("Resource_b408f")])
