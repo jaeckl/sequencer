@@ -1,4 +1,11 @@
 ; Engine configuration file.
+; It's best edited using the editor UI and not directly,
+; since the parameters that go here are not all obvious.
+;
+; Format:
+;   [section] ; section goes between []
+;   param=value ; assign values to parameters
+
 config_version=5
 
 [application]
@@ -6,7 +13,7 @@ config_version=5
 config/name="Cutscene Sequencer Demo"
 config/description="Demo project for the Cutscene Sequencer Godot 4 editor plugin."
 run/main_scene="res://demo/demo.tscn"
-config/features=PackedStringArray("4.2", "Forward Plus")
+config/features=PackedStringArray("4.3", "Forward Plus")
 
 [editor_plugins]
 

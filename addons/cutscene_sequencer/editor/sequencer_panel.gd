@@ -47,7 +47,7 @@ var _inspector_title: Label
 var _inspector_body: VBoxContainer
 var _clip_style: StyleBoxFlat
 var _clip_handle_style: StyleBoxFlat
-var _import_dialog: AcceptDialog
+var _import_dialog: ConfirmationDialog
 
 
 func setup(plugin: EditorPlugin) -> void:
@@ -106,6 +106,8 @@ func _build_ui() -> void:
 	toolbar.add_child(_binding_label)
 
 	_import_dialog = IMPORT_DIALOG_SCRIPT.new()
+	if _plugin:
+		_import_dialog.setup_editor(_plugin.get_editor_interface())
 	_import_dialog.import_requested.connect(_on_animation_import)
 	add_child(_import_dialog)
 
@@ -225,10 +227,22 @@ func _try_load_default_demo() -> void:
 		return
 	if ResourceLoader.exists(path):
 		load_sequence_path(path)
-	# Optional one-shot for automated screenshots (flag file).
+	# Optional one-shot for automated screenshots (flag file contents: scenes|nodes|anims).
 	if FileAccess.file_exists("/tmp/sequencer_open_import"):
+		var step := FileAccess.get_file_as_string("/tmp/sequencer_open_import").strip_edges()
 		DirAccess.remove_absolute("/tmp/sequencer_open_import")
-		call_deferred("open_animation_import")
+		if step.is_empty():
+			step = "scenes"
+		call_deferred("_demo_open_import", step)
+
+
+func _demo_open_import(step: String) -> void:
+	if _sequence == null:
+		new_sequence()
+	if _import_dialog and _import_dialog.has_method("popup_import_demo"):
+		_import_dialog.popup_import_demo(step)
+	else:
+		open_animation_import()
 
 
 func set_sequence(seq: SequenceResource) -> void:
