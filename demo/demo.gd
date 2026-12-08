@@ -21,7 +21,7 @@ func _ready() -> void:
 	_player.aborted.connect(func(r): _status.text = "Aborted: %s" % r)
 	_actor.beat.connect(func(): _status.text = "Beat signal")
 	if _hint:
-		_hint.text = "Enter = replay · Esc = stop · Tab = skip"
+		_hint.text = "Enter = replay · Esc = stop · Tab = skip · special clips on FX lane"
 	_status.text = "Playing demo sequence"
 	_player.play()
 

@@ -53,6 +53,8 @@ var _resolved: Dictionary = {} # StringName → Node
 var _active_clip_ids: Dictionary = {} # StringName → true
 var _fired_time_triggers: Dictionary = {} # int index → true
 var _spawned_nodes: Array[Node] = []
+var _spawned_by_id: Dictionary = {} # StringName → Node
+var _spawn_keep: Dictionary = {} # StringName → bool
 var _goto_guard: int = 0
 var _finish_skipped: bool = false
 
@@ -227,9 +229,34 @@ func clear_active_wait() -> void:
 	_clear_wait_internal(true)
 
 
-func register_spawned(node: Node) -> void:
-	if node:
-		_spawned_nodes.append(node)
+func register_spawned(node: Node, spawn_id: StringName = &"", keep_on_skip: bool = false) -> void:
+	if node == null:
+		return
+	_spawned_nodes.append(node)
+	var sid := spawn_id
+	if String(sid).is_empty():
+		sid = StringName(node.name)
+	_spawned_by_id[sid] = node
+	_spawn_keep[sid] = keep_on_skip
+
+
+func get_spawned(spawn_id: StringName) -> Node:
+	if not _spawned_by_id.has(spawn_id):
+		return null
+	var n: Node = _spawned_by_id[spawn_id]
+	if n == null or not is_instance_valid(n):
+		_spawned_by_id.erase(spawn_id)
+		return null
+	return n
+
+
+func list_spawn_ids() -> PackedStringArray:
+	var out := PackedStringArray()
+	for k in _spawned_by_id.keys():
+		var n: Node = _spawned_by_id[k]
+		if n != null and is_instance_valid(n):
+			out.append(String(k))
+	return out
 
 
 func seek(time: float, fire_events: bool = false) -> void:
@@ -386,10 +413,23 @@ func _apply_authority(_active: bool) -> void:
 
 
 func _cleanup_spawned() -> void:
-	for n in _spawned_nodes:
-		if is_instance_valid(n):
+	var kept_nodes: Array[Node] = []
+	var kept_ids: Dictionary = {}
+	var kept_flags: Dictionary = {}
+	for sid in _spawned_by_id.keys():
+		var n: Node = _spawned_by_id[sid]
+		if n != null and is_instance_valid(n) and bool(_spawn_keep.get(sid, false)):
+			kept_nodes.append(n)
+			kept_ids[sid] = n
+			kept_flags[sid] = true
+		elif n != null and is_instance_valid(n):
 			n.queue_free()
-	_spawned_nodes.clear()
+	for n in _spawned_nodes:
+		if n != null and is_instance_valid(n) and not kept_nodes.has(n):
+			n.queue_free()
+	_spawned_nodes = kept_nodes
+	_spawned_by_id = kept_ids
+	_spawn_keep = kept_flags
 
 
 func _finish_playback(skipped: bool) -> void:
@@ -411,9 +451,17 @@ func _apply_end_state_plan() -> void:
 			if clip == null:
 				continue
 			var kind := clip.effective_kind(track)
-			# v1.1 EndStatePlan: Animation / Wait / Audio only.
-			if kind != &"animation" and kind != &"wait" and kind != &"audio" and kind != &"property":
-				continue
+			# EndStatePlan: animation/wait/audio/spawn/respawn/tween (+ method/signal if run_on_skip).
+			match kind:
+				&"animation", &"wait", &"audio", &"spawn", &"respawn", &"tween", &"property", &"scene":
+					pass
+				&"method", &"signal":
+					if clip.run_on_skip:
+						pass
+					else:
+						continue
+				_:
+					continue
 			var ctx = _make_context(track, clip, false)
 			var handler = _ClipRegistry.get_handler(kind)
 			if handler:
