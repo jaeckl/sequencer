@@ -614,10 +614,11 @@ func _draw_clip(c: Control, clip: SequenceClip, track: SequenceTrack, y: float, 
 		handle_col.a *= 0.5
 	_clip_handle_style.bg_color = handle_col
 	_clip_handle_style.set_border_width_all(0)
-	var hy := rect.position.y + 4.0
-	var hh := rect.size.y - 8.0
-	c.draw_style_box(_clip_handle_style, Rect2(rect.position.x + 3.0, hy, 3.0, hh))
-	c.draw_style_box(_clip_handle_style, Rect2(rect.end.x - 6.0, hy, 3.0, hh))
+	var hy := rect.position.y + 5.0
+	var hh := rect.size.y - 10.0
+	var hw := 4.0
+	c.draw_style_box(_clip_handle_style, Rect2(rect.position.x + 4.0, hy, hw, hh))
+	c.draw_style_box(_clip_handle_style, Rect2(rect.end.x - 4.0 - hw, hy, hw, hh))
 
 	var text := String(clip.id)
 	if not clip.property_path.is_empty():
