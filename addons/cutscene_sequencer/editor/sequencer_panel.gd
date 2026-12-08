@@ -1613,13 +1613,14 @@ func _draw_clip(c: Control, clip: SequenceClip, track: SequenceTrack, y: float, 
 		if clip.wait:
 			match clip.wait.wait_kind:
 				SequenceWait.WaitKind.TIMEOUT:
-					text = "Wait %.2fs" % clip.wait.timeout_sec
+					# Short label so narrow hatch blocks stay readable.
+					text = "Wait %.1fs" % clip.wait.timeout_sec
 				SequenceWait.WaitKind.SIGNAL:
-					text = "Wait signal"
+					text = "Wait sig"
 				SequenceWait.WaitKind.METHOD:
-					text = "Wait method"
+					text = "Wait fn"
 				SequenceWait.WaitKind.NODE_IN_RANGE:
-					text = "Wait range"
+					text = "Wait rng"
 	elif not String(clip.animation_name).is_empty():
 		text = String(clip.animation_name)
 	elif clip.audio_stream:
