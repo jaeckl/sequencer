@@ -24,8 +24,8 @@ extends Resource
 @export var camera_path: NodePath = NodePath()
 @export var signal_name: StringName = &""
 @export var property_path: String = ""
-@export var property_from: Variant
-@export var property_to: Variant
+@export var property_from: Variant = null
+@export var property_to: Variant = null
 
 ## Optional wait attached to clip enter (blocks timeline until resolved).
 @export var wait: SequenceWait
