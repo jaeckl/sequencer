@@ -2,10 +2,15 @@
 extends Control
 ## Bottom-dock Sequencer: multi-track timeline, scrub, play, markers, bindings.
 
-const TRACK_H := 36
-const HEADER_W := 140
+const TRACK_H := 48
+const HEADER_W := 168
+const RULER_H := 28
 const PX_PER_SEC_DEFAULT := 80.0
-const HANDLE_W := 6.0
+const HANDLE_W := 8.0
+const CLIP_INSET := 5.0
+const CLIP_RADIUS := 5
+const MUTE_HIT_W := 44.0
+const SOLO_HIT_W := 44.0
 
 signal sequence_changed
 
@@ -29,8 +34,12 @@ var _seq_path_edit: LineEdit
 var _playhead_label: Label
 var _binding_label: Label
 var _timeline: Control
+var _timeline_scroll: ScrollContainer
+var _main_split: HSplitContainer
 var _inspector_title: Label
 var _inspector_body: VBoxContainer
+var _clip_style: StyleBoxFlat
+var _clip_handle_style: StyleBoxFlat
 
 
 func setup(plugin: EditorPlugin) -> void:
@@ -38,19 +47,32 @@ func setup(plugin: EditorPlugin) -> void:
 
 
 func _ready() -> void:
-	custom_minimum_size = Vector2(0, 280)
+	size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	size_flags_vertical = Control.SIZE_EXPAND_FILL
+	custom_minimum_size = Vector2(0, 420)
+	_clip_style = StyleBoxFlat.new()
+	_clip_style.set_corner_radius_all(CLIP_RADIUS)
+	_clip_style.content_margin_left = 2
+	_clip_style.content_margin_right = 2
+	_clip_handle_style = StyleBoxFlat.new()
+	_clip_handle_style.set_corner_radius_all(2)
 	_build_ui()
 	set_process(true)
+	resized.connect(_on_panel_resized)
 	_refresh_inspector()
 	_update_binding_status()
+	call_deferred("_on_panel_resized")
 
 
 func _build_ui() -> void:
 	var root := VBoxContainer.new()
 	root.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+	root.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	root.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	add_child(root)
 
 	var toolbar := HBoxContainer.new()
+	toolbar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	root.add_child(toolbar)
 
 	_add_tb_btn(toolbar, "New", new_sequence)
@@ -59,7 +81,7 @@ func _build_ui() -> void:
 	_seq_path_edit = LineEdit.new()
 	_seq_path_edit.placeholder_text = "res://demo/sample_sequence.tres"
 	_seq_path_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_seq_path_edit.custom_minimum_size = Vector2(180, 0)
+	_seq_path_edit.custom_minimum_size = Vector2(220, 0)
 	toolbar.add_child(_seq_path_edit)
 	toolbar.add_child(VSeparator.new())
 	_add_tb_btn(toolbar, "Play", play_from_cursor)
@@ -78,28 +100,39 @@ func _build_ui() -> void:
 	_binding_label.text = "bindings: —"
 	toolbar.add_child(_binding_label)
 
-	var split := HSplitContainer.new()
-	split.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	root.add_child(split)
+	_main_split = HSplitContainer.new()
+	_main_split.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_main_split.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_main_split.split_offset = -320
+	root.add_child(_main_split)
 
-	var scroll := ScrollContainer.new()
-	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	split.add_child(scroll)
+	_timeline_scroll = ScrollContainer.new()
+	_timeline_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_timeline_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_timeline_scroll.custom_minimum_size = Vector2(320, 200)
+	_timeline_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	_timeline_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	_main_split.add_child(_timeline_scroll)
 
 	_timeline = Control.new()
 	_timeline.mouse_filter = Control.MOUSE_FILTER_STOP
+	_timeline.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_timeline.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_timeline.draw.connect(_on_timeline_draw)
 	_timeline.gui_input.connect(_on_timeline_gui_input)
-	scroll.add_child(_timeline)
+	_timeline_scroll.add_child(_timeline)
+	_timeline_scroll.resized.connect(_on_panel_resized)
 
 	var inspector := VBoxContainer.new()
-	inspector.custom_minimum_size = Vector2(260, 0)
-	split.add_child(inspector)
+	inspector.custom_minimum_size = Vector2(280, 200)
+	inspector.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	inspector.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_main_split.add_child(inspector)
 	_inspector_title = Label.new()
 	_inspector_title.text = "Inspector"
 	inspector.add_child(_inspector_title)
 	var insp_scroll := ScrollContainer.new()
+	insp_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	insp_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	inspector.add_child(insp_scroll)
 	_inspector_body = VBoxContainer.new()
@@ -127,6 +160,12 @@ func _on_save_pressed() -> void:
 func _process(_delta: float) -> void:
 	if _player and _player.is_playing():
 		_playhead_label.text = "t=%.2f" % _player.get_playhead()
+		_timeline.queue_redraw()
+
+
+func _on_panel_resized() -> void:
+	_resize_timeline()
+	if _timeline:
 		_timeline.queue_redraw()
 
 
@@ -169,6 +208,41 @@ func _edited_scene_root() -> Node:
 	return ei.get_edited_scene_root()
 
 
+func _editor_theme() -> Theme:
+	if _plugin:
+		var ei := _plugin.get_editor_interface()
+		if ei:
+			var th: Theme = ei.get_editor_theme()
+			if th:
+				return th
+	return ThemeDB.get_default_theme()
+
+
+func _theme_color(name: StringName, type: StringName = &"Editor", fallback: Color = Color.WHITE) -> Color:
+	var th := _editor_theme()
+	if th and th.has_color(name, type):
+		return th.get_color(name, type)
+	if th and type != &"Editor" and th.has_color(name, &"Editor"):
+		return th.get_color(name, &"Editor")
+	return fallback
+
+
+func _theme_font() -> Font:
+	var th := _editor_theme()
+	if th and th.has_font(&"main", &"EditorFonts"):
+		return th.get_font(&"main", &"EditorFonts")
+	if th and th.has_font(&"font", &"Label"):
+		return th.get_font(&"font", &"Label")
+	return ThemeDB.fallback_font
+
+
+func _theme_font_size(name: StringName = &"main_size", type: StringName = &"EditorFonts", fallback: int = 13) -> int:
+	var th := _editor_theme()
+	if th and th.has_font_size(name, type):
+		return th.get_font_size(name, type)
+	return fallback
+
+
 func _resize_timeline() -> void:
 	if _timeline == null:
 		return
@@ -177,7 +251,17 @@ func _resize_timeline() -> void:
 	if _sequence:
 		dur = maxf(_sequence.duration, 1.0)
 		tracks = maxi(_sequence.tracks.size(), 1)
-	_timeline.custom_minimum_size = Vector2(HEADER_W + dur * _px_per_sec + 120.0, 24 + tracks * TRACK_H + 40)
+	var content_w := HEADER_W + dur * _px_per_sec + 160.0
+	var content_h := RULER_H + tracks * TRACK_H + 24.0
+	var view_w := content_w
+	var view_h := content_h
+	if _timeline_scroll:
+		var avail: Vector2 = _timeline_scroll.size
+		if avail.x > 1.0:
+			view_w = maxf(content_w, avail.x)
+		if avail.y > 1.0:
+			view_h = maxf(content_h, avail.y)
+	_timeline.custom_minimum_size = Vector2(view_w, view_h)
 
 
 func new_sequence() -> void:
@@ -368,71 +452,172 @@ func _mark_dirty() -> void:
 	sequence_changed.emit()
 
 
+func _kind_accent(kind: SequenceTrack.Kind) -> Color:
+	var accent := _theme_color(&"accent_color", &"Editor", Color(0.27, 0.55, 0.95))
+	match kind:
+		SequenceTrack.Kind.ANIMATION:
+			return accent
+		SequenceTrack.Kind.SCENE:
+			return _theme_color(&"success_color", &"Editor", Color(0.35, 0.75, 0.45)).lerp(accent, 0.25)
+		SequenceTrack.Kind.AUDIO:
+			return _theme_color(&"warning_color", &"Editor", Color(0.95, 0.72, 0.25))
+		SequenceTrack.Kind.CAMERA:
+			return accent.lightened(0.2)
+		SequenceTrack.Kind.SIGNAL:
+			return _theme_color(&"font_color", &"Editor", Color(0.85, 0.85, 0.88)).lerp(accent, 0.55)
+		SequenceTrack.Kind.PROPERTY:
+			return accent.darkened(0.08)
+	return accent
+
+
 func _on_timeline_draw() -> void:
 	var c := _timeline
-	c.draw_rect(Rect2(Vector2.ZERO, c.size), Color(0.12, 0.13, 0.15))
+	var font := _theme_font()
+	var font_size := _theme_font_size(&"main_size", &"EditorFonts", 13)
+	var small_size := maxi(font_size - 2, 11)
+	var bg := _theme_color(&"dark_color_1", &"Editor", Color(0.12, 0.13, 0.15))
+	var bg2 := _theme_color(&"dark_color_2", &"Editor", Color(0.15, 0.16, 0.18))
+	var bg3 := _theme_color(&"dark_color_3", &"Editor", Color(0.18, 0.19, 0.21))
+	var font_col := _theme_color(&"font_color", &"Editor", Color(0.875, 0.875, 0.882))
+	var font_dim := _theme_color(&"font_disabled_color", &"Editor", Color(0.55, 0.55, 0.58))
+	var grid := _theme_color(&"contrast_color_1", &"Editor", Color(0.3, 0.3, 0.33)).lerp(bg, 0.55)
+	var accent := _theme_color(&"accent_color", &"Editor", Color(0.27, 0.55, 0.95))
+	var axis := _theme_color(&"axis_z_color", &"Editor", Color(0.9, 0.35, 0.35))
+
+	c.draw_rect(Rect2(Vector2.ZERO, c.size), bg)
+	c.draw_rect(Rect2(0, 0, c.size.x, RULER_H), bg3)
+	c.draw_line(Vector2(0, RULER_H), Vector2(c.size.x, RULER_H), grid, 1.0)
+
 	var dur := _sequence.duration if _sequence else 5.0
-	c.draw_rect(Rect2(HEADER_W, 0, c.size.x - HEADER_W, 22), Color(0.16, 0.17, 0.2))
 	var t := 0.0
 	while t <= dur + 0.001:
 		var x := HEADER_W + t * _px_per_sec
-		c.draw_line(Vector2(x, 0), Vector2(x, 22), Color(0.35, 0.35, 0.4))
-		c.draw_string(ThemeDB.fallback_font, Vector2(x + 2, 16), "%.1f" % t, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(0.75, 0.75, 0.8))
+		var major := fposmod(t, 1.0) < 0.001
+		var tick_h := RULER_H if major else RULER_H * 0.55
+		c.draw_line(Vector2(x, RULER_H - tick_h), Vector2(x, RULER_H), grid if not major else font_dim, 1.0)
+		if major:
+			c.draw_string(font, Vector2(x + 3, RULER_H - 8), "%.1f" % t, HORIZONTAL_ALIGNMENT_LEFT, -1, small_size, font_dim)
 		t += 0.5
 
+	c.draw_rect(Rect2(0, 0, HEADER_W, RULER_H), bg2)
+	c.draw_string(font, Vector2(10, RULER_H - 9), "Tracks", HORIZONTAL_ALIGNMENT_LEFT, HEADER_W - 16, small_size, font_dim)
+	c.draw_line(Vector2(HEADER_W, 0), Vector2(HEADER_W, c.size.y), grid, 1.0)
+
 	if _sequence == null:
-		c.draw_string(ThemeDB.fallback_font, Vector2(HEADER_W + 8, 48), "New Sequence to begin", HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color(0.7, 0.7, 0.75))
+		c.draw_string(font, Vector2(HEADER_W + 12, RULER_H + 36), "New Sequence to begin", HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, font_dim)
 		return
 
-	for i in _sequence.tracks.size():
-		var track: SequenceTrack = _sequence.tracks[i]
-		var y := 24.0 + i * TRACK_H
-		var bg := Color(0.18, 0.19, 0.22) if i % 2 == 0 else Color(0.15, 0.16, 0.19)
+	var lane_count := maxi(_sequence.tracks.size(), 1)
+	for i in lane_count:
+		var y := float(RULER_H + i * TRACK_H)
+		var lane_bg := bg2 if i % 2 == 0 else bg
+		var track: SequenceTrack = _sequence.tracks[i] if i < _sequence.tracks.size() else null
 		if track and track.muted:
-			bg = bg.darkened(0.25)
-		c.draw_rect(Rect2(0, y, c.size.x, TRACK_H - 2), bg)
-		c.draw_rect(Rect2(0, y, HEADER_W, TRACK_H - 2), Color(0.22, 0.23, 0.27))
-		var label := track.name if track else "?"
-		if track:
-			label += " [%s]" % track.kind_name()
-			if track.solo:
-				label += " S"
-			if track.muted:
-				label += " M"
-		c.draw_string(ThemeDB.fallback_font, Vector2(6, y + 22), label, HORIZONTAL_ALIGNMENT_LEFT, HEADER_W - 10, 12, Color(0.9, 0.9, 0.92))
+			lane_bg = lane_bg.darkened(0.22)
+		c.draw_rect(Rect2(0, y, c.size.x, TRACK_H), lane_bg)
+		c.draw_line(Vector2(0, y + TRACK_H), Vector2(c.size.x, y + TRACK_H), grid, 1.0)
+
+		var header_bg := bg3
+		if track and track == _selected_track:
+			header_bg = header_bg.lerp(accent, 0.18)
+		c.draw_rect(Rect2(0, y, HEADER_W, TRACK_H), header_bg)
+		c.draw_line(Vector2(HEADER_W, y), Vector2(HEADER_W, y + TRACK_H), grid, 1.0)
+
 		if track == null:
 			continue
+
+		var mute_col := accent if track.muted else font_dim
+		var solo_col := _theme_color(&"warning_color", &"Editor", Color(0.95, 0.72, 0.25)) if track.solo else font_dim
+		c.draw_string(font, Vector2(8, y + TRACK_H * 0.62), "M", HORIZONTAL_ALIGNMENT_LEFT, -1, small_size, mute_col)
+		c.draw_string(font, Vector2(28, y + TRACK_H * 0.62), "S", HORIZONTAL_ALIGNMENT_LEFT, -1, small_size, solo_col)
+
+		var label := "%s  ·  %s" % [track.name, track.kind_name()]
+		c.draw_string(font, Vector2(48, y + TRACK_H * 0.62), label, HORIZONTAL_ALIGNMENT_LEFT, HEADER_W - 56, small_size, font_col)
+
 		for clip in track.clips:
 			if clip:
-				_draw_clip(c, clip, y)
+				_draw_clip(c, clip, track, y, font, small_size)
+
+	# Fill leftover lane area under the last track so the dock doesn't look empty.
+	var content_bottom := float(RULER_H + lane_count * TRACK_H)
+	if content_bottom < c.size.y:
+		c.draw_rect(Rect2(0, content_bottom, c.size.x, c.size.y - content_bottom), bg.darkened(0.08))
+		c.draw_line(Vector2(HEADER_W, content_bottom), Vector2(HEADER_W, c.size.y), grid, 1.0)
 
 	for m in _sequence.markers:
 		if m == null:
 			continue
 		var mx := HEADER_W + m.time * _px_per_sec
-		var col := Color(1.0, 0.85, 0.2) if m != _selected_marker else Color(1.0, 0.5, 0.1)
-		c.draw_line(Vector2(mx, 0), Vector2(mx, c.size.y), col, 2.0)
-		c.draw_string(ThemeDB.fallback_font, Vector2(mx + 3, 36), String(m.id), HORIZONTAL_ALIGNMENT_LEFT, -1, 11, col)
+		var selected_m := m == _selected_marker
+		var col := accent if selected_m else _theme_color(&"warning_color", &"Editor", Color(0.95, 0.72, 0.25))
+		c.draw_line(Vector2(mx, 0), Vector2(mx, c.size.y), col, 2.0 if selected_m else 1.5)
+		var tri := PackedVector2Array([
+			Vector2(mx - 5, 2),
+			Vector2(mx + 5, 2),
+			Vector2(mx, 10),
+		])
+		c.draw_colored_polygon(tri, col)
+		var mlabel := m.label if not m.label.is_empty() else String(m.id)
+		c.draw_string(font, Vector2(mx + 6, RULER_H - 8), mlabel, HORIZONTAL_ALIGNMENT_LEFT, -1, small_size, col)
 
 	var ph := _player.get_playhead() if _player else 0.0
 	var px := HEADER_W + ph * _px_per_sec
-	c.draw_line(Vector2(px, 0), Vector2(px, c.size.y), Color(0.95, 0.35, 0.35), 2.0)
+	c.draw_line(Vector2(px, 0), Vector2(px, c.size.y), axis, 2.0)
+	c.draw_colored_polygon(PackedVector2Array([
+		Vector2(px - 6, 0),
+		Vector2(px + 6, 0),
+		Vector2(px, 10),
+	]), axis)
 
 
-func _draw_clip(c: Control, clip: SequenceClip, y: float) -> void:
+func _draw_clip(c: Control, clip: SequenceClip, track: SequenceTrack, y: float, font: Font, font_size: int) -> void:
 	var x := HEADER_W + clip.start * _px_per_sec
-	var w := maxf(clip.length * _px_per_sec, 8.0)
+	var w := maxf(clip.length * _px_per_sec, HANDLE_W * 2.0 + 12.0)
+	var h := TRACK_H - CLIP_INSET * 2.0
+	var rect := Rect2(x, y + CLIP_INSET, w, h)
 	var selected := clip == _selected_clip
-	var col := Color(0.25, 0.55, 0.85, 0.9) if selected else Color(0.2, 0.45, 0.7, 0.85)
-	c.draw_rect(Rect2(x, y + 4, w, TRACK_H - 10), col)
-	c.draw_rect(Rect2(x, y + 4, HANDLE_W, TRACK_H - 10), Color(0.9, 0.9, 1.0, 0.8))
-	c.draw_rect(Rect2(x + w - HANDLE_W, y + 4, HANDLE_W, TRACK_H - 10), Color(0.9, 0.9, 1.0, 0.8))
+	var base := _kind_accent(track.kind)
+	var fill := base
+	if selected:
+		fill = base.lightened(0.12)
+	else:
+		fill = base.darkened(0.05)
+	fill.a = 0.92
+	if track.muted:
+		fill = fill.darkened(0.35)
+		fill.a = 0.55
+
+	_clip_style.bg_color = fill
+	_clip_style.border_color = _theme_color(&"accent_color", &"Editor", base).lightened(0.35) if selected else fill.lightened(0.18)
+	_clip_style.set_border_width_all(2 if selected else 1)
+	_clip_style.shadow_size = 2 if selected else 0
+	_clip_style.shadow_color = Color(0, 0, 0, 0.35)
+	c.draw_style_box(_clip_style, rect)
+
+	# Left / right stretch handles as clear NLE edges.
+	var handle_col := _theme_color(&"font_color", &"Editor", Color(0.9, 0.9, 0.92))
+	handle_col.a = 0.85 if selected else 0.55
+	if track.muted:
+		handle_col.a *= 0.5
+	_clip_handle_style.bg_color = handle_col
+	_clip_handle_style.set_border_width_all(0)
+	var hy := rect.position.y + 4.0
+	var hh := rect.size.y - 8.0
+	c.draw_style_box(_clip_handle_style, Rect2(rect.position.x + 3.0, hy, 3.0, hh))
+	c.draw_style_box(_clip_handle_style, Rect2(rect.end.x - 6.0, hy, 3.0, hh))
+
 	var text := String(clip.id)
 	if not clip.property_path.is_empty():
 		text = clip.property_path
 	elif not String(clip.animation_name).is_empty():
 		text = String(clip.animation_name)
-	c.draw_string(ThemeDB.fallback_font, Vector2(x + HANDLE_W + 2, y + 22), text, HORIZONTAL_ALIGNMENT_LEFT, w - HANDLE_W * 2 - 4, 11, Color.WHITE)
+	elif not String(clip.signal_name).is_empty():
+		text = String(clip.signal_name)
+	var text_col := _theme_color(&"font_color", &"Editor", Color.WHITE)
+	if track.muted:
+		text_col = _theme_color(&"font_disabled_color", &"Editor", text_col.darkened(0.3))
+	var text_w := maxf(rect.size.x - HANDLE_W * 2.0 - 8.0, 8.0)
+	c.draw_string(font, Vector2(rect.position.x + HANDLE_W + 2.0, rect.position.y + rect.size.y * 0.68), text, HORIZONTAL_ALIGNMENT_LEFT, text_w, font_size, text_col)
 
 
 func _on_timeline_gui_input(event: InputEvent) -> void:
@@ -461,13 +646,13 @@ func _on_timeline_gui_input(event: InputEvent) -> void:
 func _on_press(pos: Vector2) -> void:
 	if _sequence == null:
 		return
-	if pos.x < HEADER_W and pos.y >= 24.0:
-		var ti := int((pos.y - 24.0) / TRACK_H)
+	if pos.x < HEADER_W and pos.y >= RULER_H:
+		var ti := int((pos.y - RULER_H) / TRACK_H)
 		if ti >= 0 and ti < _sequence.tracks.size():
 			_selected_track = _sequence.tracks[ti]
-			if pos.x < 40:
+			if pos.x < MUTE_HIT_W:
 				_selected_track.muted = not _selected_track.muted
-			elif pos.x < 80:
+			elif pos.x < MUTE_HIT_W + SOLO_HIT_W:
 				_selected_track.solo = not _selected_track.solo
 			_timeline.queue_redraw()
 			_refresh_inspector()
@@ -490,7 +675,7 @@ func _on_press(pos: Vector2) -> void:
 
 	for i in _sequence.tracks.size():
 		var track: SequenceTrack = _sequence.tracks[i]
-		var y := 24.0 + i * TRACK_H
+		var y := float(RULER_H + i * TRACK_H)
 		if pos.y < y or pos.y > y + TRACK_H:
 			continue
 		_selected_track = track
@@ -500,7 +685,7 @@ func _on_press(pos: Vector2) -> void:
 			if clip == null:
 				continue
 			var x := HEADER_W + clip.start * _px_per_sec
-			var w := maxf(clip.length * _px_per_sec, 8.0)
+			var w := maxf(clip.length * _px_per_sec, HANDLE_W * 2.0 + 12.0)
 			if pos.x < x or pos.x > x + w:
 				continue
 			_selected_clip = clip
@@ -741,7 +926,7 @@ func _update_binding_status() -> void:
 		return
 	if _sequence == null:
 		_binding_label.text = "bindings: —"
-		_binding_label.modulate = Color.WHITE
+		_binding_label.remove_theme_color_override(&"font_color")
 		return
 	var missing := PackedStringArray()
 	var root := _edited_scene_root()
@@ -755,7 +940,7 @@ func _update_binding_status() -> void:
 			missing.append(String(b.slot_name))
 	if missing.is_empty():
 		_binding_label.text = "bindings: ok (%d)" % _sequence.bindings.size()
-		_binding_label.modulate = Color(0.5, 0.9, 0.5)
+		_binding_label.add_theme_color_override(&"font_color", _theme_color(&"success_color", &"Editor", Color(0.45, 0.85, 0.5)))
 	else:
 		_binding_label.text = "missing: %s" % ", ".join(missing)
-		_binding_label.modulate = Color(1.0, 0.45, 0.35)
+		_binding_label.add_theme_color_override(&"font_color", _theme_color(&"error_color", &"Editor", Color(0.95, 0.4, 0.35)))
