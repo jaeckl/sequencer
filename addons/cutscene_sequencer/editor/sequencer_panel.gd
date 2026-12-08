@@ -1185,6 +1185,11 @@ func add_clip_of_kind(kind: StringName) -> void:
 			clip.tween_from_current = true
 		&"audio":
 			clip.length = 2.0
+		&"sequence":
+			clip.length = 2.0
+		&"branch":
+			clip.length = 0.35
+			clip.branch_fail_to_false = true
 		_:
 			clip.length = 1.0
 	track.clips.append(clip)
@@ -1492,6 +1497,25 @@ func _on_timeline_draw() -> void:
 			continue
 		_draw_marker(c, m, font, small_size, accent, font_col, bg2)
 
+	# Sync point hatch markers on armed layout times.
+	_draw_sync_points(c, font, small_size, tracks_top, lane_h)
+
+	# Ghost playheads for non-master clocks (Independent / custom).
+	if _player and _player.is_playing():
+		for i in _sequence.tracks.size():
+			var tr: SequenceTrack = _sequence.tracks[i]
+			if tr == null:
+				continue
+			var cid := tr.effective_clock_id()
+			if cid == &"master":
+				continue
+			var gt := _player.get_clock_time(cid)
+			var gx := HEADER_W + gt * _px_per_sec
+			var gy0 := tracks_top + i * lane_h
+			var ghost := axis
+			ghost.a = 0.45
+			c.draw_line(Vector2(gx, gy0), Vector2(gx, gy0 + lane_h), ghost, 1.0)
+
 	var ph := _player.get_playhead() if _player else 0.0
 	var px := HEADER_W + ph * _px_per_sec
 	c.draw_line(Vector2(px, 0), Vector2(px, c.size.y), axis, 2.0)
@@ -1500,6 +1524,10 @@ func _on_timeline_draw() -> void:
 		Vector2(px + 5, 0),
 		Vector2(px, 8),
 	]), axis)
+	# Pause pip when master waiting / sync active.
+	if _player and (_player.is_waiting() or not _player.get_active_sync_tooltip().is_empty()):
+		var pip := _theme_color(&"warning_color", &"Editor", Color(0.95, 0.72, 0.25))
+		c.draw_circle(Vector2(px, RULER_H * 0.5), 3.5, pip)
 
 
 func _draw_track_header(
@@ -1544,8 +1572,12 @@ func _draw_track_header(
 	var solo_r := _header_solo_rect(y, lane_h)
 	var mute_r := _header_mute_rect(y, lane_h)
 	var badge_w := 0.0
+	var badge := ""
 	if track.is_independent():
-		var badge := "Indep."
+		badge = "Indep."
+	elif track.is_additive():
+		badge = "Add"
+	if not badge.is_empty():
 		var badge_fs := maxi(font_size - 2, 10)
 		badge_w = font.get_string_size(badge, HORIZONTAL_ALIGNMENT_LEFT, -1, badge_fs).x + 8.0
 		var badge_x := solo_r.position.x - badge_w - 4.0
@@ -1713,6 +1745,18 @@ func _clip_block_label(clip: SequenceClip, kind: StringName) -> String:
 			if clip.audio_stream and not clip.audio_stream.resource_name.is_empty():
 				return clip.audio_stream.resource_name
 			return "Audio"
+		&"sequence":
+			if clip.nested_sequence:
+				return "Seq %s" % clip.nested_sequence.title
+			if not String(clip.nested_library_name).is_empty():
+				return "Seq %s" % String(clip.nested_library_name)
+			return "Sequence"
+		&"branch":
+			var tarm := String(clip.branch_true_goto)
+			var farm := String(clip.branch_false_goto)
+			if not tarm.is_empty() or not farm.is_empty():
+				return "Branch →%s/→%s" % [tarm, farm]
+			return "Branch"
 		&"animation":
 			if not String(clip.animation_name).is_empty():
 				return String(clip.animation_name)
@@ -1737,7 +1781,44 @@ func _clip_kind_accent(kind: StringName, track_kind: SequenceTrack.Kind) -> Colo
 			return panel.lightened(0.18)
 		&"tween":
 			return panel.lightened(0.1).lerp(accent, 0.35)
+		&"sequence":
+			return panel.lightened(0.08).lerp(accent, 0.45)
+		&"branch":
+			return panel.lightened(0.12).lerp(_theme_color(&"warning_color", &"Editor", Color(0.9, 0.8, 0.4)), 0.4)
 	return _kind_accent(track_kind)
+
+
+func _draw_sync_points(c: Control, font: Font, font_size: int, tracks_top: float, lane_h: float) -> void:
+	if _sequence == null:
+		return
+	for sp in _sequence.sync_points:
+		if sp == null:
+			continue
+		var x := HEADER_W + sp.arm_time * _px_per_sec
+		var hatch_col := _theme_color(&"font_color", &"Editor", Color(0.8, 0.82, 0.88))
+		hatch_col.a = 0.2
+		# Soft vertical band at arm time.
+		c.draw_line(Vector2(x, tracks_top), Vector2(x, c.size.y), hatch_col, 1.0)
+		var tip := sp.tooltip_text()
+		var tip_col := hatch_col
+		tip_col.a = 0.75
+		c.draw_string(font, Vector2(x + 3.0, tracks_top + font.get_ascent(font_size)), tip, HORIZONTAL_ALIGNMENT_LEFT, 180.0, maxi(font_size - 2, 10), tip_col)
+		# Hatch on waiter lane if we can resolve it.
+		for i in _sequence.tracks.size():
+			var tr: SequenceTrack = _sequence.tracks[i]
+			if tr == null:
+				continue
+			if tr.effective_clock_id() != sp.waiter_clock_id and not (sp.waiter_clock_id == &"master" and not tr.is_independent()):
+				continue
+			var rect := Rect2(x, tracks_top + i * lane_h + CLIP_INSET, maxf(18.0, 0.35 * _px_per_sec), lane_h - CLIP_INSET * 2.0)
+			_draw_wait_hatch(c, rect, tr.muted)
+			break
+	if _player:
+		var live := _player.get_active_sync_tooltip()
+		if not live.is_empty():
+			var live_col := _theme_color(&"warning_color", &"Editor", Color(0.95, 0.72, 0.25))
+			live_col.a = 0.9
+			c.draw_string(font, Vector2(HEADER_W + 8.0, c.size.y - 6.0), live, HORIZONTAL_ALIGNMENT_LEFT, -1, maxi(font_size - 1, 10), live_col)
 
 
 func _draw_wait_hatch(c: Control, rect: Rect2, muted: bool) -> void:
@@ -2060,7 +2141,7 @@ func _add_insp_layer_mode(track: SequenceTrack) -> void:
 	var opt := OptionButton.new()
 	var modes: Array = [
 		["parallel", SequenceTrack.LayerMode.PARALLEL],
-		["additive (v2)", SequenceTrack.LayerMode.ADDITIVE],
+		["additive", SequenceTrack.LayerMode.ADDITIVE],
 		["independent", SequenceTrack.LayerMode.INDEPENDENT],
 	]
 	var select_i := 0
@@ -2144,6 +2225,21 @@ func _add_insp_kind_fields(clip: SequenceClip, kind: StringName) -> void:
 			_add_insp_float("audio_volume_db", clip.audio_volume_db, func(v): clip.audio_volume_db = v)
 			_add_insp_float("audio_fade_in", clip.audio_fade_in, func(v): clip.audio_fade_in = v)
 			_add_insp_float("audio_fade_out", clip.audio_fade_out, func(v): clip.audio_fade_out = v)
+		&"sequence":
+			_add_insp_line("nested_library_name", String(clip.nested_library_name), func(v): clip.nested_library_name = StringName(v))
+			_add_insp_float("nested_time_scale", clip.nested_time_scale, func(v): clip.nested_time_scale = maxf(v, 0.01))
+			var nest_path := clip.nested_sequence.resource_path if clip.nested_sequence else "(inline / unset)"
+			_add_insp_line("nested_sequence", nest_path, func(v):
+				if ResourceLoader.exists(v):
+					var res := load(v)
+					if res is SequenceResource:
+						clip.nested_sequence = res
+			)
+		&"branch":
+			_add_insp_line("branch_condition_method", String(clip.branch_condition_method), func(v): clip.branch_condition_method = StringName(v))
+			_add_insp_line("branch_true_goto", String(clip.branch_true_goto), func(v): clip.branch_true_goto = StringName(v))
+			_add_insp_line("branch_false_goto", String(clip.branch_false_goto), func(v): clip.branch_false_goto = StringName(v))
+			_add_insp_bool("branch_fail_to_false", clip.branch_fail_to_false, func(v): clip.branch_fail_to_false = v)
 		&"wait":
 			pass
 		_:
