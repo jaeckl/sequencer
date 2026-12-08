@@ -4,19 +4,20 @@ extends VBoxContainer
 
 const IMPORT_DIALOG_SCRIPT := preload("res://addons/cutscene_sequencer/editor/animation_import_dialog.gd")
 
-const LANE_H_MIN := 48.0
-const LANE_H_MAX := 200.0
+# Compact Animation-track-like lanes (clips have no tall “content” area).
+const LANE_H_MIN := 28.0
+const LANE_H_MAX := 36.0
 const LANE_PAD_BOTTOM := 8.0
 const HEADER_W := 200
 const INSPECTOR_MIN_W := 200
 const INSPECTOR_MAX_W := 280
-const RULER_H := 28
+const RULER_H := 24
 const PX_PER_SEC_DEFAULT := 56.0
-const HANDLE_W := 10.0
-const CLIP_INSET := 6.0
-const CLIP_RADIUS := 8
+const HANDLE_W := 6.0
+const CLIP_INSET := 3.0
+const CLIP_RADIUS := 4
 const HEADER_ICON := 16.0
-const HEADER_BTN_W := 20.0
+const HEADER_BTN_W := 18.0
 const HEADER_BTN_GAP := 2.0
 
 signal sequence_changed
@@ -128,12 +129,18 @@ func _build_ui() -> void:
 	_timeline_scroll.custom_minimum_size = Vector2(320, RULER_H + LANE_H_MIN * 2.0)
 	_timeline_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
 	_timeline_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	# Empty dock space under compact lanes uses panel bg — not mistaken for a tall track.
+	var scroll_sb := StyleBoxFlat.new()
+	scroll_sb.bg_color = _theme_color(&"dark_color_1", &"Editor", Color(0.12, 0.13, 0.15))
+	scroll_sb.set_content_margin_all(0)
+	_timeline_scroll.add_theme_stylebox_override(&"panel", scroll_sb)
 	_main_split.add_child(_timeline_scroll)
 
 	_timeline = Control.new()
 	_timeline.mouse_filter = Control.MOUSE_FILTER_STOP
+	# Horizontal expand for wide timelines; vertical stays content-sized (compact lanes).
 	_timeline.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_timeline.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_timeline.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 	_timeline.draw.connect(_on_timeline_draw)
 	_timeline.gui_input.connect(_on_timeline_gui_input)
 	_timeline_scroll.add_child(_timeline)
@@ -235,6 +242,13 @@ func _try_load_default_demo() -> void:
 		if step.is_empty():
 			step = "scenes"
 		call_deferred("_demo_open_import", step)
+	# Optional: select first clip / marker for polish screenshots.
+	if FileAccess.file_exists("/tmp/sequencer_select_clip"):
+		DirAccess.remove_absolute("/tmp/sequencer_select_clip")
+		call_deferred("_demo_select_first_clip")
+	if FileAccess.file_exists("/tmp/sequencer_select_marker"):
+		DirAccess.remove_absolute("/tmp/sequencer_select_marker")
+		call_deferred("_demo_select_first_marker")
 
 
 func _demo_open_import(step: String) -> void:
@@ -244,6 +258,31 @@ func _demo_open_import(step: String) -> void:
 		_import_dialog.popup_import_demo(step)
 	else:
 		open_animation_import()
+
+
+func _demo_select_first_clip() -> void:
+	if _sequence == null:
+		return
+	for t in _sequence.tracks:
+		if t == null:
+			continue
+		for clip in t.clips:
+			if clip:
+				_selected_clip = clip
+				_selected_track = t
+				_selected_marker = null
+				_timeline.queue_redraw()
+				_refresh_inspector()
+				return
+
+
+func _demo_select_first_marker() -> void:
+	if _sequence == null or _sequence.markers.is_empty():
+		return
+	_selected_marker = _sequence.markers[0]
+	_selected_clip = null
+	_timeline.queue_redraw()
+	_refresh_inspector()
 
 
 func set_sequence(seq: SequenceResource) -> void:
@@ -321,6 +360,28 @@ func _theme_font_size(name: StringName = &"main_size", type: StringName = &"Edit
 	return fallback
 
 
+## Prefer AnimationTimelineEdit theme keys (Godot 4.3+), else Editor fallbacks.
+func _anim_timeline_color(name: StringName, fallback: Color) -> Color:
+	var th := _editor_theme()
+	if th and th.has_color(name, &"AnimationTimelineEdit"):
+		return th.get_color(name, &"AnimationTimelineEdit")
+	return fallback
+
+
+func _anim_timeline_constant(name: StringName, fallback: int) -> int:
+	var th := _editor_theme()
+	if th and th.has_constant(name, &"AnimationTimelineEdit"):
+		return th.get_constant(name, &"AnimationTimelineEdit")
+	return fallback
+
+
+func _anim_timeline_stylebox(name: StringName) -> StyleBox:
+	var th := _editor_theme()
+	if th and th.has_stylebox(name, &"AnimationTimelineEdit"):
+		return th.get_stylebox(name, &"AnimationTimelineEdit")
+	return null
+
+
 func _editor_icon(icon_name: StringName) -> Texture2D:
 	if _plugin == null:
 		return null
@@ -395,27 +456,13 @@ func _resize_timeline() -> void:
 		_timeline.custom_minimum_size = Vector2(content_w, RULER_H + tracks * _lane_h + LANE_PAD_BOTTOM)
 		return
 
-	# Scrollbars take space from the viewport, so settle which ones will show before
-	# sizing lanes; otherwise filling the height exactly would itself trigger a scrollbar.
-	var h_bar := _timeline_scroll.get_h_scroll_bar().get_combined_minimum_size().y
-	var v_bar := _timeline_scroll.get_v_scroll_bar().get_combined_minimum_size().x
-	var min_content_h := RULER_H + tracks * LANE_H_MIN + LANE_PAD_BOTTOM
-	var need_h := content_w > avail.x
-	var need_v := false
-	for _pass in 2:
-		need_v = min_content_h > avail.y - (h_bar if need_h else 0.0)
-		need_h = content_w > avail.x - (v_bar if need_v else 0.0)
-	var view := Vector2(avail.x - (v_bar if need_v else 0.0), avail.y - (h_bar if need_h else 0.0))
-
-	_lane_h = clampf(floorf((view.y - RULER_H) / tracks), LANE_H_MIN, LANE_H_MAX)
-	var content_h := RULER_H + tracks * _lane_h
-	if need_v:
-		content_h += LANE_PAD_BOTTOM
-	var new_min := Vector2(maxf(content_w, view.x), maxf(content_h, view.y))
+	# Compact fixed lane height (Animation-track-like). Height follows content only —
+	# never stretch the Control to fill the dock (that reads as huge empty track rows).
+	_lane_h = LANE_H_MIN
+	var content_h := RULER_H + tracks * _lane_h + LANE_PAD_BOTTOM
+	var new_min := Vector2(maxf(content_w, avail.x), content_h)
 	if new_min != _timeline.custom_minimum_size:
 		_timeline.custom_minimum_size = new_min
-		# ScrollContainer only refreshes its cached largest-child size in get_minimum_size(),
-		# which otherwise runs deferred after the pending sort and leaves scrollbars stale.
 		_timeline_scroll.get_combined_minimum_size()
 		_timeline_scroll.queue_sort()
 
@@ -621,59 +668,112 @@ func _mark_dirty() -> void:
 
 
 func _kind_accent(kind: SequenceTrack.Kind) -> Color:
+	# Mute NLE blocks from editor dark + accent hint (Resolve/Reaper density, not toy blue).
 	var accent := _theme_color(&"accent_color", &"Editor", Color(0.27, 0.55, 0.95))
+	var panel := _theme_color(&"dark_color_3", &"Editor", Color(0.2, 0.21, 0.23))
+	var base := panel.lightened(0.12).lerp(accent, 0.28)
 	match kind:
 		SequenceTrack.Kind.ANIMATION:
-			return accent
+			return base
 		SequenceTrack.Kind.SCENE:
-			return _theme_color(&"success_color", &"Editor", Color(0.35, 0.75, 0.45)).lerp(accent, 0.25)
+			return panel.lightened(0.1).lerp(_theme_color(&"success_color", &"Editor", Color(0.35, 0.75, 0.45)), 0.35)
 		SequenceTrack.Kind.AUDIO:
-			return _theme_color(&"warning_color", &"Editor", Color(0.95, 0.72, 0.25))
+			return panel.lightened(0.1).lerp(_theme_color(&"warning_color", &"Editor", Color(0.95, 0.72, 0.25)), 0.35)
 		SequenceTrack.Kind.CAMERA:
-			return accent.lightened(0.2)
+			return base.lerp(accent, 0.15)
 		SequenceTrack.Kind.SIGNAL:
-			return _theme_color(&"font_color", &"Editor", Color(0.85, 0.85, 0.88)).lerp(accent, 0.55)
+			return panel.lightened(0.18)
 		SequenceTrack.Kind.PROPERTY:
-			return accent.darkened(0.08)
-	return accent
+			return base.darkened(0.05)
+	return base
 
 
 func _on_timeline_draw() -> void:
 	var c := _timeline
 	var font := _theme_font()
 	var font_size := _theme_font_size(&"main_size", &"EditorFonts", 13)
-	var small_size := maxi(font_size - 2, 11)
-	# Prefer Editor dark_color_* so the dock matches surrounding bottom panels.
+	var small_size := maxi(font_size - 3, 10)
 	var bg := _theme_color(&"dark_color_2", &"Editor", Color(0.15, 0.16, 0.18))
 	var bg2 := _theme_color(&"dark_color_1", &"Editor", Color(0.12, 0.13, 0.15))
 	var bg3 := _theme_color(&"dark_color_3", &"Editor", Color(0.18, 0.19, 0.21))
 	var font_col := _theme_color(&"font_color", &"Editor", Color(0.875, 0.875, 0.882))
 	var font_dim := _theme_color(&"font_disabled_color", &"Editor", Color(0.55, 0.55, 0.58))
-	var grid := _theme_color(&"contrast_color_1", &"Editor", Color(0.3, 0.3, 0.33)).lerp(bg, 0.45)
+	var grid := _theme_color(&"contrast_color_1", &"Editor", Color(0.3, 0.3, 0.33)).lerp(bg, 0.55)
 	var accent := _theme_color(&"accent_color", &"Editor", Color(0.27, 0.55, 0.95))
-	var axis := _theme_color(&"axis_z_color", &"Editor", Color(0.9, 0.35, 0.35))
+	var axis := _theme_color(&"accent_color", &"Editor", Color(0.27, 0.55, 0.95))
+	# AnimationTimelineEdit chrome (Godot 4.3 AnimationTrackEditor).
+	var v_pri := _anim_timeline_color(&"v_line_primary_color", font_dim)
+	var v_sec := _anim_timeline_color(&"v_line_secondary_color", grid)
+	var f_pri := _anim_timeline_color(&"font_primary_color", font_col)
+	var f_sec := _anim_timeline_color(&"font_secondary_color", font_dim)
+	var h_line := _anim_timeline_color(&"h_line_color", grid)
+	var v_pri_m := _anim_timeline_constant(&"v_line_primary_margin", 3)
+	var v_sec_m := _anim_timeline_constant(&"v_line_secondary_margin", 6)
+	var v_pri_w := maxi(_anim_timeline_constant(&"v_line_primary_width", 1), 1)
+	var v_sec_w := maxi(_anim_timeline_constant(&"v_line_secondary_width", 1), 1)
+	var text_m := _anim_timeline_constant(&"text_primary_margin", 3)
 
 	c.draw_rect(Rect2(Vector2.ZERO, c.size), bg)
-	c.draw_rect(Rect2(0, 0, c.size.x, RULER_H), bg3.lerp(bg, 0.15))
-	c.draw_line(Vector2(0, RULER_H), Vector2(c.size.x, RULER_H), grid, 1.0)
 
+	# Ruler band + available/unavailable time (AnimationTimelineEdit styleboxes).
+	var sb_unavail := _anim_timeline_stylebox(&"time_unavailable")
+	var sb_avail := _anim_timeline_stylebox(&"time_available")
+	var ruler_rect := Rect2(HEADER_W, 0, maxf(c.size.x - HEADER_W, 0), RULER_H)
+	if sb_unavail:
+		c.draw_style_box(sb_unavail, ruler_rect)
+	else:
+		c.draw_rect(ruler_rect, bg3.lerp(bg, 0.2))
 	var dur := _sequence.duration if _sequence else 5.0
+	var avail_w := dur * _px_per_sec
+	var avail_rect := Rect2(HEADER_W, 0, avail_w, RULER_H)
+	if sb_avail:
+		c.draw_style_box(sb_avail, avail_rect)
+	else:
+		c.draw_rect(avail_rect, bg3)
+
+	# Adaptive major/minor step like AnimationTimelineEdit (1-2-5 × 10^n).
+	var major_step := 1.0
+	var minor_div := 4
+	var label_w := font.get_string_size("0.00", HORIZONTAL_ALIGNMENT_LEFT, -1, small_size).x + float(text_m) * 2.0
+	while major_step * _px_per_sec < label_w + 8.0:
+		if is_equal_approx(major_step, 1.0):
+			major_step = 2.0
+		elif is_equal_approx(major_step, 2.0):
+			major_step = 5.0
+		else:
+			major_step *= 2.0
+	var minor_step := major_step / float(minor_div)
+	var t_end := maxf(dur, (c.size.x - HEADER_W) / _px_per_sec) + major_step
 	var t := 0.0
-	while t <= dur + 0.001:
+	while t <= t_end + 0.0001:
 		var x := HEADER_W + t * _px_per_sec
-		var major := fposmod(t, 1.0) < 0.001
-		var tick_h := RULER_H if major else RULER_H * 0.55
-		c.draw_line(Vector2(x, RULER_H - tick_h), Vector2(x, RULER_H), grid if not major else font_dim, 1.0)
-		if major:
-			c.draw_string(font, Vector2(x + 3, RULER_H - 8), "%.1f" % t, HORIZONTAL_ALIGNMENT_LEFT, -1, small_size, font_dim)
-		t += 0.5
+		if x > c.size.x:
+			break
+		var is_major := fposmod(t + 0.0001, major_step) < minor_step * 0.51
+		var margin := float(v_pri_m if is_major else v_sec_m)
+		var lw := float(v_pri_w if is_major else v_sec_w)
+		var lc := v_pri if is_major else v_sec
+		c.draw_line(Vector2(x, margin), Vector2(x, RULER_H - margin), lc, lw)
+		if is_major:
+			var label := "%.1f" % t if major_step < 1.0 else ("%.0f" % t if major_step >= 1.0 and fposmod(t, 1.0) < 0.001 else "%.1f" % t)
+			if major_step >= 1.0 and absf(t - roundf(t)) < 0.001:
+				label = "%d" % int(roundf(t))
+			var ty := (RULER_H - font.get_height(small_size)) * 0.5 + font.get_ascent(small_size)
+			c.draw_string(font, Vector2(x + float(text_m), ty), label, HORIZONTAL_ALIGNMENT_LEFT, -1, small_size, f_pri if is_major else f_sec)
+		t += minor_step
+
+	if h_line.a > 0.01:
+		c.draw_line(Vector2(0, RULER_H), Vector2(c.size.x, RULER_H), h_line, 1.0)
+	else:
+		c.draw_line(Vector2(0, RULER_H), Vector2(c.size.x, RULER_H), grid, 1.0)
 
 	c.draw_rect(Rect2(0, 0, HEADER_W, RULER_H), bg2)
-	c.draw_string(font, Vector2(10, RULER_H - 9), "Tracks", HORIZONTAL_ALIGNMENT_LEFT, HEADER_W - 16, small_size, font_dim)
+	var tracks_ty := (RULER_H - font.get_height(small_size)) * 0.5 + font.get_ascent(small_size)
+	c.draw_string(font, Vector2(10, tracks_ty), "Tracks", HORIZONTAL_ALIGNMENT_LEFT, HEADER_W - 16, small_size, f_sec)
 	c.draw_line(Vector2(HEADER_W, 0), Vector2(HEADER_W, c.size.y), grid, 1.0)
 
 	if _sequence == null:
-		c.draw_string(font, Vector2(HEADER_W + 12, RULER_H + 36), "New Sequence to begin", HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, font_dim)
+		c.draw_string(font, Vector2(HEADER_W + 12, RULER_H + 28), "New Sequence to begin", HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, font_dim)
 		return
 
 	var lane_h := _lane_h
@@ -683,13 +783,13 @@ func _on_timeline_draw() -> void:
 		var lane_bg := bg2 if i % 2 == 0 else bg
 		var track: SequenceTrack = _sequence.tracks[i] if i < _sequence.tracks.size() else null
 		if track and track.muted:
-			lane_bg = lane_bg.darkened(0.22)
+			lane_bg = lane_bg.darkened(0.18)
 		c.draw_rect(Rect2(0, y, c.size.x, lane_h), lane_bg)
 		c.draw_line(Vector2(0, y + lane_h), Vector2(c.size.x, y + lane_h), grid, 1.0)
 
 		var header_bg := bg3
 		if track and track == _selected_track:
-			header_bg = header_bg.lerp(accent, 0.18)
+			header_bg = header_bg.lerp(accent, 0.14)
 		c.draw_rect(Rect2(0, y, HEADER_W, lane_h), header_bg)
 		c.draw_line(Vector2(HEADER_W, y), Vector2(HEADER_W, y + lane_h), grid, 1.0)
 
@@ -702,35 +802,24 @@ func _on_timeline_draw() -> void:
 			if clip:
 				_draw_clip(c, clip, track, y, font, small_size)
 
-	# Lanes cap at LANE_H_MAX, so a very tall dock can still leave space under the last track.
 	var content_bottom := RULER_H + lane_count * lane_h
 	if content_bottom < c.size.y:
-		c.draw_rect(Rect2(0, content_bottom, c.size.x, c.size.y - content_bottom), bg.darkened(0.08))
+		c.draw_rect(Rect2(0, content_bottom, c.size.x, c.size.y - content_bottom), bg.darkened(0.06))
 		c.draw_line(Vector2(HEADER_W, content_bottom), Vector2(HEADER_W, c.size.y), grid, 1.0)
 
+	# Markers: Animation editor style — soft α line + ruler flag/label (not bright full-height bars).
 	for m in _sequence.markers:
 		if m == null:
 			continue
-		var mx := HEADER_W + m.time * _px_per_sec
-		var selected_m := m == _selected_marker
-		var col := accent if selected_m else _theme_color(&"warning_color", &"Editor", Color(0.95, 0.72, 0.25))
-		c.draw_line(Vector2(mx, 0), Vector2(mx, c.size.y), col, 2.0 if selected_m else 1.5)
-		var tri := PackedVector2Array([
-			Vector2(mx - 5, 2),
-			Vector2(mx + 5, 2),
-			Vector2(mx, 10),
-		])
-		c.draw_colored_polygon(tri, col)
-		var mlabel := m.label if not m.label.is_empty() else String(m.id)
-		c.draw_string(font, Vector2(mx + 6, RULER_H - 8), mlabel, HORIZONTAL_ALIGNMENT_LEFT, -1, small_size, col)
+		_draw_marker(c, m, font, small_size, accent, font_col, bg2)
 
 	var ph := _player.get_playhead() if _player else 0.0
 	var px := HEADER_W + ph * _px_per_sec
 	c.draw_line(Vector2(px, 0), Vector2(px, c.size.y), axis, 2.0)
 	c.draw_colored_polygon(PackedVector2Array([
-		Vector2(px - 6, 0),
-		Vector2(px + 6, 0),
-		Vector2(px, 10),
+		Vector2(px - 5, 0),
+		Vector2(px + 5, 0),
+		Vector2(px, 8),
 	]), axis)
 
 
@@ -808,42 +897,82 @@ func _draw_header_btn(
 	c.draw_string(font, Vector2(rect.position.x + (rect.size.x - tw) * 0.5, bx), glyph, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, col)
 
 
+func _draw_marker(c: Control, m: SequenceMarker, font: Font, font_size: int, accent: Color, font_col: Color, bg: Color) -> void:
+	var mx := HEADER_W + m.time * _px_per_sec
+	var selected_m := m == _selected_marker
+	# Soft track overlay (Godot Animation marker_color.a ≈ 0.2).
+	var line_col := accent if selected_m else _theme_color(&"font_color", &"Editor", Color(0.75, 0.75, 0.78))
+	line_col.a = 0.35 if selected_m else 0.18
+	c.draw_line(Vector2(mx, RULER_H), Vector2(mx, c.size.y), line_col, 1.0)
+	# Ruler flag + label (Animation marker chrome lives in the timeline header).
+	var flag := accent if selected_m else _theme_color(&"font_color", &"Editor", Color(0.8, 0.8, 0.82))
+	flag.a = 1.0 if selected_m else 0.85
+	c.draw_colored_polygon(PackedVector2Array([
+		Vector2(mx - 4, 1),
+		Vector2(mx + 4, 1),
+		Vector2(mx, 8),
+	]), flag)
+	c.draw_line(Vector2(mx, 8), Vector2(mx, RULER_H - 1), flag, 1.0)
+	var mlabel := m.label if not m.label.is_empty() else String(m.id)
+	var ty := (RULER_H - font.get_height(font_size)) * 0.5 + font.get_ascent(font_size)
+	# Outline for readability (Animation marker label outline).
+	var outline := bg
+	outline.a = 0.9
+	for ox in [-1, 0, 1]:
+		for oy in [-1, 0, 1]:
+			if ox == 0 and oy == 0:
+				continue
+			c.draw_string(font, Vector2(mx + 6 + ox, ty + oy), mlabel, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, outline)
+	c.draw_string(font, Vector2(mx + 6, ty), mlabel, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, font_col if selected_m else flag)
+
+
 func _draw_clip(c: Control, clip: SequenceClip, track: SequenceTrack, y: float, font: Font, font_size: int) -> void:
+	# NLE/DAW-style block: soft bevel + shadow + edge grips (Premiere/Resolve/Reaper vibe, editor theme).
 	var x := HEADER_W + clip.start * _px_per_sec
-	var w := maxf(clip.length * _px_per_sec, HANDLE_W * 2.0 + 12.0)
+	var w := maxf(clip.length * _px_per_sec, HANDLE_W * 2.0 + 18.0)
 	var h := _lane_h - CLIP_INSET * 2.0
 	var rect := Rect2(x, y + CLIP_INSET, w, h)
 	var selected := clip == _selected_clip
 	var base := _kind_accent(track.kind)
-	var fill := base
-	if selected:
-		fill = base.lightened(0.12)
-	else:
-		fill = base.darkened(0.05)
-	fill.a = 0.92
+	var fill := base.lightened(0.06) if selected else base
+	fill.a = 0.95 if selected else 0.88
 	if track.muted:
-		fill = fill.darkened(0.35)
-		fill.a = 0.55
+		fill = fill.darkened(0.32)
+		fill.a = 0.5
 
 	_clip_style.bg_color = fill
-	_clip_style.border_color = _theme_color(&"accent_color", &"Editor", base).lightened(0.35) if selected else fill.lightened(0.18)
-	_clip_style.set_border_width_all(2 if selected else 1)
-	_clip_style.shadow_size = 2 if selected else 0
-	_clip_style.shadow_color = Color(0, 0, 0, 0.35)
+	var border := _theme_color(&"accent_color", &"Editor", base)
+	if selected:
+		_clip_style.border_color = border.lightened(0.25)
+		_clip_style.set_border_width_all(1)
+		_clip_style.shadow_size = 3
+		_clip_style.shadow_color = Color(0, 0, 0, 0.45)
+		_clip_style.shadow_offset = Vector2(0, 1)
+	else:
+		_clip_style.border_color = fill.darkened(0.35)
+		_clip_style.set_border_width_all(1)
+		_clip_style.shadow_size = 1
+		_clip_style.shadow_color = Color(0, 0, 0, 0.28)
+		_clip_style.shadow_offset = Vector2(0, 1)
 	c.draw_style_box(_clip_style, rect)
 
-	# Left / right stretch handles as clear NLE edges.
-	var handle_col := _theme_color(&"font_color", &"Editor", Color(0.9, 0.9, 0.92))
-	handle_col.a = 0.85 if selected else 0.55
+	# Soft bevel: top highlight / bottom shade (not twin toy handle bars).
+	var hi := Color(1, 1, 1, 0.18 if selected else 0.10)
+	var lo := Color(0, 0, 0, 0.28 if selected else 0.18)
 	if track.muted:
-		handle_col.a *= 0.5
-	_clip_handle_style.bg_color = handle_col
-	_clip_handle_style.set_border_width_all(0)
-	var hy := rect.position.y + 5.0
-	var hh := rect.size.y - 10.0
-	var hw := 4.0
-	c.draw_style_box(_clip_handle_style, Rect2(rect.position.x + 4.0, hy, hw, hh))
-	c.draw_style_box(_clip_handle_style, Rect2(rect.end.x - 4.0 - hw, hy, hw, hh))
+		hi.a *= 0.4
+		lo.a *= 0.4
+	c.draw_line(Vector2(rect.position.x + 1, rect.position.y + 1), Vector2(rect.end.x - 1, rect.position.y + 1), hi, 1.0)
+	c.draw_line(Vector2(rect.position.x + 1, rect.end.y - 1), Vector2(rect.end.x - 1, rect.end.y - 1), lo, 1.0)
+
+	# Edge grips only when selected (avoid twin “toy” bars when idle).
+	if selected and not track.muted:
+		var grip := _theme_color(&"font_color", &"Editor", Color(0.9, 0.9, 0.92))
+		grip.a = 0.28
+		var gy0 := rect.position.y + 4.0
+		var gy1 := rect.end.y - 4.0
+		c.draw_line(Vector2(rect.position.x + 3.0, gy0), Vector2(rect.position.x + 3.0, gy1), grip, 1.0)
+		c.draw_line(Vector2(rect.end.x - 3.0, gy0), Vector2(rect.end.x - 3.0, gy1), grip, 1.0)
 
 	var text := String(clip.id)
 	if not String(clip.animation_name).is_empty():
@@ -856,7 +985,7 @@ func _draw_clip(c: Control, clip: SequenceClip, track: SequenceTrack, y: float, 
 	var text_col := _theme_color(&"font_color", &"Editor", Color.WHITE)
 	if track.muted:
 		text_col = _theme_color(&"font_disabled_color", &"Editor", text_col.darkened(0.3))
-	var text_w := maxf(rect.size.x - HANDLE_W * 2.0 - 8.0, 8.0)
+	var text_w := maxf(rect.size.x - HANDLE_W * 2.0 - 6.0, 8.0)
 	c.draw_string(font, Vector2(rect.position.x + HANDLE_W + 2.0, _centered_baseline(font, font_size, rect.position.y, rect.size.y)), text, HORIZONTAL_ALIGNMENT_LEFT, text_w, font_size, text_col)
 
 
