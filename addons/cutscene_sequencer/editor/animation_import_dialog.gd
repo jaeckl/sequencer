@@ -42,21 +42,23 @@ func _ready() -> void:
 	title = "Import Animation"
 	ok_button_text = "Import Clip"
 	dialog_hide_on_ok = true
-	min_size = Vector2(720, 520)
+	# Compact like built-in editor pickers — no huge forced minimums.
+	min_size = Vector2(400, 280)
 	confirmed.connect(_on_confirmed)
 
 	_root_box = VBoxContainer.new()
-	_root_box.add_theme_constant_override(&"separation", 8)
-	_root_box.custom_minimum_size = Vector2(680, 420)
+	_root_box.add_theme_constant_override(&"separation", 6)
+	_root_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_root_box.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	add_child(_root_box)
 
 	_crumb = Label.new()
 	_crumb.text = "Select a PackedScene"
-	_crumb.add_theme_font_size_override(&"font_size", 16)
+	_crumb.clip_text = true
 	_root_box.add_child(_crumb)
 
 	var filter_row := HBoxContainer.new()
-	filter_row.add_theme_constant_override(&"separation", 8)
+	filter_row.add_theme_constant_override(&"separation", 6)
 	_root_box.add_child(filter_row)
 	var filter_icon := TextureRect.new()
 	filter_icon.custom_minimum_size = Vector2(16, 16)
@@ -74,14 +76,15 @@ func _ready() -> void:
 	var tree_frame := PanelContainer.new()
 	tree_frame.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	tree_frame.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	tree_frame.custom_minimum_size = Vector2(0, 320)
+	# Soft floor only — dialog size clamps to the editor viewport.
+	tree_frame.custom_minimum_size = Vector2(0, 140)
 	_root_box.add_child(tree_frame)
 	# Editor-like inset panel.
 	var sb := StyleBoxFlat.new()
 	sb.bg_color = _theme_color(&"dark_color_2", &"Editor", Color(0.15, 0.16, 0.18))
 	sb.set_border_width_all(1)
 	sb.border_color = _theme_color(&"dark_color_3", &"Editor", Color(0.2, 0.21, 0.23))
-	sb.set_content_margin_all(4)
+	sb.set_content_margin_all(2)
 	tree_frame.add_theme_stylebox_override(&"panel", sb)
 
 	_tree = Tree.new()
@@ -96,7 +99,7 @@ func _ready() -> void:
 	tree_frame.add_child(_tree)
 
 	var footer := HBoxContainer.new()
-	footer.add_theme_constant_override(&"separation", 8)
+	footer.add_theme_constant_override(&"separation", 6)
 	_root_box.add_child(footer)
 	_back_btn = Button.new()
 	_back_btn.text = "Back"
@@ -105,13 +108,25 @@ func _ready() -> void:
 	footer.add_child(_back_btn)
 	_status = Label.new()
 	_status.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_status.clip_text = true
 	_status.add_theme_color_override(&"font_color", _theme_color(&"font_disabled_color", &"Editor", Color(0.65, 0.65, 0.68)))
 	footer.add_child(_status)
 
 	_import_btn = get_ok_button()
 	_import_btn.disabled = true
 	_back_btn.visible = false
+
+
+func _popup_fit() -> void:
+	# Prefer compact picker chrome; clamp to ~55% of editor so the whole dialog stays on-screen.
+	var target := Vector2i(480, 340)
+	if _ei:
+		var base := _ei.get_base_control()
+		if base:
+			var avail := base.get_viewport_rect().size
+			target.x = clampi(int(avail.x * 0.48), 420, 560)
+			target.y = clampi(int(avail.y * 0.48), 300, 420)
+	popup_centered_clamped(target)
 
 
 func popup_import(prefer_path: String = "") -> void:
@@ -121,7 +136,7 @@ func popup_import(prefer_path: String = "") -> void:
 	if not prefer_path.is_empty():
 		_filter.text = prefer_path.get_file().get_basename()
 		_rebuild_tree()
-	popup_centered_clamped(Vector2i(760, 560))
+	_popup_fit()
 	_filter.grab_focus()
 
 
@@ -138,7 +153,7 @@ func popup_import_demo(step: String = "scenes", scene_path: String = "res://demo
 			_go_scenes()
 			_filter.text = ""
 			_rebuild_tree()
-	popup_centered_clamped(Vector2i(760, 560))
+	_popup_fit()
 
 
 func _select_first_anim_item() -> void:

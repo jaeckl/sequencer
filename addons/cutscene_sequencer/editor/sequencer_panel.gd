@@ -7,7 +7,7 @@ const IMPORT_DIALOG_SCRIPT := preload("res://addons/cutscene_sequencer/editor/an
 const LANE_H_MIN := 48.0
 const LANE_H_MAX := 200.0
 const LANE_PAD_BOTTOM := 8.0
-const HEADER_W := 176
+const HEADER_W := 200
 const INSPECTOR_MIN_W := 200
 const INSPECTOR_MAX_W := 280
 const RULER_H := 28
@@ -15,8 +15,9 @@ const PX_PER_SEC_DEFAULT := 56.0
 const HANDLE_W := 10.0
 const CLIP_INSET := 6.0
 const CLIP_RADIUS := 8
-const MUTE_HIT_W := 44.0
-const SOLO_HIT_W := 44.0
+const HEADER_ICON := 16.0
+const HEADER_BTN_W := 20.0
+const HEADER_BTN_GAP := 2.0
 
 signal sequence_changed
 
@@ -320,6 +321,60 @@ func _theme_font_size(name: StringName = &"main_size", type: StringName = &"Edit
 	return fallback
 
 
+func _editor_icon(icon_name: StringName) -> Texture2D:
+	if _plugin == null:
+		return null
+	var ei := _plugin.get_editor_interface()
+	if ei == null:
+		return null
+	var base := ei.get_base_control()
+	if base and base.has_theme_icon(icon_name, &"EditorIcons"):
+		return base.get_theme_icon(icon_name, &"EditorIcons")
+	return null
+
+
+func _class_icon(type_name: String) -> Texture2D:
+	var tex := _editor_icon(StringName(type_name))
+	if tex:
+		return tex
+	return _editor_icon(&"Node")
+
+
+func _track_packed_scene(track: SequenceTrack) -> PackedScene:
+	if track == null:
+		return null
+	for clip in track.clips:
+		if clip and clip.packed_scene:
+			return clip.packed_scene
+	return null
+
+
+## Root display name + class for a PackedScene (via SceneState — no instantiate).
+func _packed_root_info(ps: PackedScene) -> Dictionary:
+	if ps == null:
+		return {"name": "", "type": "Node"}
+	var state := ps.get_state()
+	if state == null or state.get_node_count() <= 0:
+		var fallback := ps.resource_path.get_file().get_basename()
+		if fallback.is_empty():
+			fallback = "Scene"
+		return {"name": fallback, "type": "Node"}
+	return {
+		"name": String(state.get_node_name(0)),
+		"type": String(state.get_node_type(0)),
+	}
+
+
+func _header_solo_rect(y: float, lane_h: float) -> Rect2:
+	var x := HEADER_W - HEADER_BTN_W * 2.0 - HEADER_BTN_GAP - 6.0
+	return Rect2(x, y + (lane_h - HEADER_BTN_W) * 0.5, HEADER_BTN_W, HEADER_BTN_W)
+
+
+func _header_mute_rect(y: float, lane_h: float) -> Rect2:
+	var x := HEADER_W - HEADER_BTN_W - 6.0
+	return Rect2(x, y + (lane_h - HEADER_BTN_W) * 0.5, HEADER_BTN_W, HEADER_BTN_W)
+
+
 func _resize_timeline() -> void:
 	if _timeline == null:
 		return
@@ -462,10 +517,14 @@ func _on_animation_import(packed_scene: PackedScene, scene_path: String, ap_path
 				break
 	if track == null:
 		track = SequenceTrack.new()
-		track.name = "Animation"
 		track.kind = SequenceTrack.Kind.ANIMATION
 		_sequence.tracks.append(track)
 	_selected_track = track
+	# Header chrome uses PackedScene root name; keep track.name in sync.
+	var root_info := _packed_root_info(packed_scene)
+	var root_name := String(root_info.get("name", ""))
+	if not root_name.is_empty():
+		track.name = root_name
 
 	var clip := SequenceClip.new()
 	clip.id = StringName("anim_%s_%d" % [String(animation_name), Time.get_ticks_msec()])
@@ -637,14 +696,7 @@ func _on_timeline_draw() -> void:
 		if track == null:
 			continue
 
-		var mute_col := accent if track.muted else font_dim
-		var solo_col := _theme_color(&"warning_color", &"Editor", Color(0.95, 0.72, 0.25)) if track.solo else font_dim
-		var baseline := _centered_baseline(font, small_size, y, lane_h)
-		c.draw_string(font, Vector2(8, baseline), "M", HORIZONTAL_ALIGNMENT_LEFT, -1, small_size, mute_col)
-		c.draw_string(font, Vector2(28, baseline), "S", HORIZONTAL_ALIGNMENT_LEFT, -1, small_size, solo_col)
-
-		var label := "%s  ·  %s" % [track.name, track.kind_name()]
-		c.draw_string(font, Vector2(48, baseline), label, HORIZONTAL_ALIGNMENT_LEFT, HEADER_W - 56, small_size, font_col)
+		_draw_track_header(c, track, y, lane_h, font, small_size, font_col, font_dim, accent, bg2)
 
 		for clip in track.clips:
 			if clip:
@@ -680,6 +732,80 @@ func _on_timeline_draw() -> void:
 		Vector2(px + 6, 0),
 		Vector2(px, 10),
 	]), axis)
+
+
+func _draw_track_header(
+	c: Control,
+	track: SequenceTrack,
+	y: float,
+	lane_h: float,
+	font: Font,
+	font_size: int,
+	font_col: Color,
+	font_dim: Color,
+	accent: Color,
+	btn_bg: Color
+) -> void:
+	# Chrome: [root icon] [root/track name] …… [S] [M]
+	var ps := _track_packed_scene(track)
+	var label := track.name
+	var icon: Texture2D = null
+	if ps:
+		var info := _packed_root_info(ps)
+		label = String(info.get("name", track.name))
+		if label.is_empty():
+			label = track.name
+		icon = _class_icon(String(info.get("type", "Node")))
+	else:
+		icon = _editor_icon(StringName(track.kind_name().capitalize()))
+		if icon == null:
+			match track.kind:
+				SequenceTrack.Kind.ANIMATION:
+					icon = _editor_icon(&"Animation")
+				SequenceTrack.Kind.SIGNAL:
+					icon = _editor_icon(&"Signal")
+				_:
+					icon = _editor_icon(&"Node")
+
+	var text_x := 8.0
+	if icon:
+		var iy := y + (lane_h - HEADER_ICON) * 0.5
+		c.draw_texture_rect(icon, Rect2(6.0, iy, HEADER_ICON, HEADER_ICON), false)
+		text_x = 6.0 + HEADER_ICON + 6.0
+
+	var solo_r := _header_solo_rect(y, lane_h)
+	var mute_r := _header_mute_rect(y, lane_h)
+	var label_max := maxf(solo_r.position.x - text_x - 6.0, 24.0)
+	var baseline := _centered_baseline(font, font_size, y, lane_h)
+	c.draw_string(font, Vector2(text_x, baseline), label, HORIZONTAL_ALIGNMENT_LEFT, label_max, font_size, font_col)
+
+	_draw_header_btn(c, solo_r, "S", track.solo, _theme_color(&"warning_color", &"Editor", Color(0.95, 0.72, 0.25)), font_dim, btn_bg, font, font_size)
+	_draw_header_btn(c, mute_r, "M", track.muted, accent, font_dim, btn_bg, font, font_size)
+
+
+func _draw_header_btn(
+	c: Control,
+	rect: Rect2,
+	glyph: String,
+	active: bool,
+	active_col: Color,
+	idle_col: Color,
+	bg: Color,
+	font: Font,
+	font_size: int
+) -> void:
+	var fill := bg.lightened(0.08) if active else bg.darkened(0.05)
+	var border := active_col if active else idle_col
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = fill
+	sb.set_border_width_all(1)
+	sb.border_color = border
+	sb.set_corner_radius_all(3)
+	c.draw_style_box(sb, rect)
+	var col := active_col if active else idle_col
+	var bx := _centered_baseline(font, font_size, rect.position.y, rect.size.y)
+	var tw := font.get_string_size(glyph, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x
+	c.draw_string(font, Vector2(rect.position.x + (rect.size.x - tw) * 0.5, bx), glyph, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, col)
 
 
 func _draw_clip(c: Control, clip: SequenceClip, track: SequenceTrack, y: float, font: Font, font_size: int) -> void:
@@ -768,9 +894,11 @@ func _on_press(pos: Vector2) -> void:
 		var ti := int((pos.y - RULER_H) / _lane_h)
 		if ti >= 0 and ti < _sequence.tracks.size():
 			_selected_track = _sequence.tracks[ti]
-			if pos.x < MUTE_HIT_W:
+			var solo_r := _header_solo_rect(RULER_H + ti * _lane_h, _lane_h)
+			var mute_r := _header_mute_rect(RULER_H + ti * _lane_h, _lane_h)
+			if mute_r.has_point(pos):
 				_selected_track.muted = not _selected_track.muted
-			elif pos.x < MUTE_HIT_W + SOLO_HIT_W:
+			elif solo_r.has_point(pos):
 				_selected_track.solo = not _selected_track.solo
 			_timeline.queue_redraw()
 			_refresh_inspector()
