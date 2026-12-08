@@ -25,14 +25,22 @@ const DEFAULT_LIBRARY_PATH := "res://demo/sample_sequence_library.tres"
 
 # Toolbar PopupMenu ids (AnimationPlayerEditor / AnimationTrackEditor style).
 const MENU_SEQ_NEW := 1
-const MENU_SEQ_LOAD_LIBRARY := 2
-const MENU_SEQ_SAVE_LIBRARY := 3
-const MENU_SEQ_ADD_FROM_FILE := 4
+const MENU_SEQ_DUPLICATE := 2
+const MENU_SEQ_RENAME := 3
+const MENU_SEQ_REMOVE := 4
+const MENU_SEQ_LOAD_LIBRARY := 5
+const MENU_SEQ_SAVE_LIBRARY := 6
+const MENU_SEQ_ADD_FROM_FILE := 7
 const MENU_ADD_TRACK := 10
 const MENU_ADD_MARKER := 11
 const MENU_ADD_SLOT := 12
 const MENU_ADD_IMPORT := 13
 const MENU_SNAP_STEP_BASE := 100
+
+# Name dialog ops (AnimationPlayerEditor name_dialog_op pattern).
+const NAME_OP_NEW := 0
+const NAME_OP_RENAME := 1
+const NAME_OP_DUPLICATE := 2
 
 signal sequence_changed
 
@@ -74,6 +82,11 @@ var _menu_sequence: MenuButton
 var _menu_add: MenuButton
 var _menu_snap: MenuButton
 var _library_file_dialog: EditorFileDialog
+var _name_dialog: ConfirmationDialog
+var _name_title: Label
+var _name_edit: LineEdit
+var _name_dialog_op: int = NAME_OP_NEW
+var _remove_dialog: ConfirmationDialog
 var _timeline: Control
 var _timeline_scroll: ScrollContainer
 var _main_split: HSplitContainer
@@ -126,19 +139,24 @@ func _build_ui() -> void:
 	_btn_stop = _add_tb_icon_btn(toolbar, &"Stop", "Stop playback", stop_playback)
 	toolbar.add_child(VSeparator.new())
 
-	# Sequence tools + named picker — AnimationPlayerEditor MenuButton + OptionButton list.
+	# Sequence tools + named picker — AnimationPlayerEditor "Animation" MenuButton + OptionButton.
 	_menu_sequence = MenuButton.new()
 	_menu_sequence.text = "Sequence"
 	_menu_sequence.flat = false
-	_menu_sequence.tooltip_text = "Sequence library tools"
+	_menu_sequence.tooltip_text = "Sequence tools"
 	var seq_popup := _menu_sequence.get_popup()
-	seq_popup.add_icon_item(_editor_icon(&"New"), "New Sequence", MENU_SEQ_NEW)
+	seq_popup.add_icon_item(_editor_icon(&"New"), "New…", MENU_SEQ_NEW)
+	seq_popup.add_separator()
+	seq_popup.add_icon_item(_editor_icon(&"Duplicate"), "Duplicate…", MENU_SEQ_DUPLICATE)
+	seq_popup.add_separator()
+	seq_popup.add_icon_item(_editor_icon(&"Rename"), "Rename…", MENU_SEQ_RENAME)
+	seq_popup.add_icon_item(_editor_icon(&"Remove"), "Remove", MENU_SEQ_REMOVE)
 	seq_popup.add_separator()
 	seq_popup.add_icon_item(_editor_icon(&"Load"), "Open Library…", MENU_SEQ_LOAD_LIBRARY)
 	seq_popup.add_icon_item(_editor_icon(&"Save"), "Save Library", MENU_SEQ_SAVE_LIBRARY)
-	seq_popup.add_separator()
 	seq_popup.add_icon_item(_editor_icon(&"Add"), "Add Sequence from File…", MENU_SEQ_ADD_FROM_FILE)
 	seq_popup.id_pressed.connect(_on_sequence_menu)
+	seq_popup.about_to_popup.connect(_update_sequence_menu_disabled)
 	toolbar.add_child(_menu_sequence)
 
 	_seq_picker = OptionButton.new()
@@ -201,6 +219,30 @@ func _build_ui() -> void:
 		_import_dialog.setup_editor(_plugin.get_editor_interface())
 	_import_dialog.import_requested.connect(_on_animation_import)
 	add_child(_import_dialog)
+
+	# AnimationPlayerEditor-style name dialog for New / Rename / Duplicate.
+	_name_dialog = ConfirmationDialog.new()
+	_name_dialog.title = "Create New Sequence"
+	_name_dialog.ok_button_text = "OK"
+	_name_dialog.dialog_hide_on_ok = false
+	var name_vb := VBoxContainer.new()
+	_name_dialog.add_child(name_vb)
+	_name_title = Label.new()
+	_name_title.text = "Sequence Name:"
+	name_vb.add_child(_name_title)
+	_name_edit = LineEdit.new()
+	_name_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	name_vb.add_child(_name_edit)
+	_name_dialog.register_text_enter(_name_edit)
+	_name_dialog.confirmed.connect(_on_name_dialog_confirmed)
+	add_child(_name_dialog)
+
+	_remove_dialog = ConfirmationDialog.new()
+	_remove_dialog.title = "Remove Sequence"
+	_remove_dialog.dialog_text = "Remove the selected sequence from the library?"
+	_remove_dialog.ok_button_text = "Remove"
+	_remove_dialog.confirmed.connect(_on_remove_sequence_confirmed)
+	add_child(_remove_dialog)
 
 	_main_split = HSplitContainer.new()
 	_main_split.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -285,6 +327,9 @@ func _refresh_toolbar_icons() -> void:
 	if _menu_sequence:
 		var sp := _menu_sequence.get_popup()
 		_set_popup_icon(sp, MENU_SEQ_NEW, &"New", [&"Document"])
+		_set_popup_icon(sp, MENU_SEQ_DUPLICATE, &"Duplicate", [&"ActionCopy"])
+		_set_popup_icon(sp, MENU_SEQ_RENAME, &"Rename", [&"Edit"])
+		_set_popup_icon(sp, MENU_SEQ_REMOVE, &"Remove")
 		_set_popup_icon(sp, MENU_SEQ_LOAD_LIBRARY, &"Load")
 		_set_popup_icon(sp, MENU_SEQ_SAVE_LIBRARY, &"Save")
 		_set_popup_icon(sp, MENU_SEQ_ADD_FROM_FILE, &"Add")
@@ -359,13 +404,152 @@ func _rebuild_snap_menu() -> void:
 func _on_sequence_menu(id: int) -> void:
 	match id:
 		MENU_SEQ_NEW:
-			new_sequence()
+			_popup_name_dialog(NAME_OP_NEW)
+		MENU_SEQ_DUPLICATE:
+			_popup_name_dialog(NAME_OP_DUPLICATE)
+		MENU_SEQ_RENAME:
+			_popup_name_dialog(NAME_OP_RENAME)
+		MENU_SEQ_REMOVE:
+			_popup_remove_sequence()
 		MENU_SEQ_LOAD_LIBRARY:
 			_popup_library_file_dialog(false)
 		MENU_SEQ_SAVE_LIBRARY:
 			save_library()
 		MENU_SEQ_ADD_FROM_FILE:
 			_popup_library_file_dialog(true)
+
+
+func _update_sequence_menu_disabled() -> void:
+	if _menu_sequence == null:
+		return
+	var popup := _menu_sequence.get_popup()
+	var has_sel := not String(_current_seq_name).is_empty() and _library != null and _library.has_sequence(_current_seq_name)
+	var has_lib := _library != null
+	_set_menu_item_disabled(popup, MENU_SEQ_NEW, false)
+	_set_menu_item_disabled(popup, MENU_SEQ_DUPLICATE, not has_sel)
+	_set_menu_item_disabled(popup, MENU_SEQ_RENAME, not has_sel)
+	_set_menu_item_disabled(popup, MENU_SEQ_REMOVE, not has_sel)
+	_set_menu_item_disabled(popup, MENU_SEQ_SAVE_LIBRARY, not has_lib)
+
+
+func _set_menu_item_disabled(popup: PopupMenu, id: int, disabled: bool) -> void:
+	var idx := popup.get_item_index(id)
+	if idx >= 0:
+		popup.set_item_disabled(idx, disabled)
+
+
+func _popup_name_dialog(op: int) -> void:
+	_ensure_library()
+	_name_dialog_op = op
+	match op:
+		NAME_OP_NEW:
+			_name_dialog.title = "Create New Sequence"
+			_name_title.text = "Sequence Name:"
+			_name_edit.text = _unique_library_name("New Sequence")
+		NAME_OP_RENAME:
+			if String(_current_seq_name).is_empty():
+				return
+			_name_dialog.title = "Rename Sequence"
+			_name_title.text = "New Sequence Name:"
+			_name_edit.text = String(_current_seq_name)
+		NAME_OP_DUPLICATE:
+			if String(_current_seq_name).is_empty():
+				return
+			_name_dialog.title = "Duplicate Sequence"
+			_name_title.text = "Duplicated Sequence Name:"
+			_name_edit.text = _unique_library_name(String(_current_seq_name))
+	_name_dialog.popup_centered(Vector2i(360, 120))
+	_name_edit.grab_focus()
+	_name_edit.select_all()
+
+
+func _on_name_dialog_confirmed() -> void:
+	var raw := _name_edit.text.strip_edges()
+	if raw.is_empty():
+		push_warning("Sequencer: sequence name cannot be empty")
+		return
+	_ensure_library()
+	match _name_dialog_op:
+		NAME_OP_NEW:
+			if _library.has_sequence(StringName(raw)):
+				push_warning("Sequencer: sequence '%s' already exists" % raw)
+				return
+			_create_sequence_named(raw)
+			_name_dialog.hide()
+			save_library()
+		NAME_OP_RENAME:
+			if raw == String(_current_seq_name):
+				_name_dialog.hide()
+				return
+			if _library.has_sequence(StringName(raw)):
+				push_warning("Sequencer: sequence '%s' already exists" % raw)
+				return
+			if _library.rename_sequence(_current_seq_name, StringName(raw)):
+				if _sequence:
+					_sequence.title = raw
+				_current_seq_name = StringName(raw)
+				_refresh_sequence_picker(_current_seq_name)
+				_select_library_sequence(_current_seq_name)
+				_name_dialog.hide()
+				save_library()
+		NAME_OP_DUPLICATE:
+			if _library.has_sequence(StringName(raw)):
+				push_warning("Sequencer: sequence '%s' already exists" % raw)
+				return
+			_duplicate_current_sequence(raw)
+			_name_dialog.hide()
+			save_library()
+
+
+func _popup_remove_sequence() -> void:
+	if String(_current_seq_name).is_empty():
+		return
+	_remove_dialog.dialog_text = "Remove sequence '%s' from the library?" % String(_current_seq_name)
+	_remove_dialog.popup_centered()
+
+
+func _on_remove_sequence_confirmed() -> void:
+	if _library == null or String(_current_seq_name).is_empty():
+		return
+	var removed := _current_seq_name
+	_library.remove_sequence(removed)
+	var names := _library.list_names()
+	_current_seq_name = &""
+	_sequence = null
+	if names.is_empty():
+		_refresh_sequence_picker()
+		set_sequence(null)
+	else:
+		var pick := StringName(names[0])
+		_refresh_sequence_picker(pick)
+		_select_library_sequence(pick)
+	save_library()
+
+
+func _create_sequence_named(seq_name: String) -> void:
+	var seq := SequenceResource.new()
+	seq.title = seq_name
+	seq.duration = 5.0
+	var track := SequenceTrack.new()
+	track.name = "Animation"
+	track.kind = SequenceTrack.Kind.ANIMATION
+	seq.tracks.append(track)
+	_library.add_sequence(StringName(seq_name), seq)
+	_refresh_sequence_picker(StringName(seq_name))
+	_select_library_sequence(StringName(seq_name))
+
+
+func _duplicate_current_sequence(new_name: String) -> void:
+	if _sequence == null:
+		return
+	var copy := _sequence.duplicate(true) as SequenceResource
+	if copy == null:
+		push_warning("Sequencer: duplicate failed")
+		return
+	copy.title = new_name
+	_library.add_sequence(StringName(new_name), copy)
+	_refresh_sequence_picker(StringName(new_name))
+	_select_library_sequence(StringName(new_name))
 
 
 func _on_add_menu(id: int) -> void:
@@ -545,14 +729,18 @@ func set_sequence(seq: SequenceResource) -> void:
 	_sequence = seq
 	_selected_clip = null
 	_selected_marker = null
+	_selected_track = null
+	if seq == null:
+		_current_seq_name = &""
 	_ensure_player()
 	if _player:
 		_player.sequence = _sequence
 		if _library:
 			_player.sequence_library = _library
 			_player.current_sequence = _current_seq_name
-	_resize_timeline()
-	_timeline.queue_redraw()
+	if _timeline:
+		_resize_timeline()
+		_timeline.queue_redraw()
 	_refresh_inspector()
 	_update_binding_status()
 	call_deferred("_update_binding_status")
@@ -845,19 +1033,10 @@ func _resize_timeline() -> void:
 
 
 func new_sequence() -> void:
+	# Programmatic path (import / empty dock); menu uses name dialog.
 	_ensure_library()
-	var seq := SequenceResource.new()
-	seq.title = "New Sequence"
-	seq.duration = 5.0
-	var track := SequenceTrack.new()
-	track.name = "Animation"
-	track.kind = SequenceTrack.Kind.ANIMATION
-	seq.tracks.append(track)
-	var name := _unique_library_name(seq.title)
-	seq.title = name
-	_library.add_sequence(StringName(name), seq)
-	_refresh_sequence_picker(StringName(name))
-	_select_library_sequence(StringName(name))
+	_create_sequence_named(_unique_library_name("New Sequence"))
+	save_library()
 
 
 func load_library_path(path: String) -> void:
