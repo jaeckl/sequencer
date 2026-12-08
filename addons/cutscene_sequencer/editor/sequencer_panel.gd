@@ -1,5 +1,5 @@
 @tool
-extends Control
+extends VBoxContainer
 ## Bottom-dock Sequencer: multi-track timeline, scrub, play, markers, bindings.
 
 const TRACK_H := 48
@@ -49,7 +49,7 @@ func setup(plugin: EditorPlugin) -> void:
 func _ready() -> void:
 	size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	size_flags_vertical = Control.SIZE_EXPAND_FILL
-	custom_minimum_size = Vector2(0, 420)
+	custom_minimum_size = Vector2(640, 420)
 	_clip_style = StyleBoxFlat.new()
 	_clip_style.set_corner_radius_all(CLIP_RADIUS)
 	_clip_style.content_margin_left = 2
@@ -65,15 +65,10 @@ func _ready() -> void:
 
 
 func _build_ui() -> void:
-	var root := VBoxContainer.new()
-	root.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
-	root.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	root.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	add_child(root)
-
+	# This panel IS the VBox — avoid an anchored child that can end up 0×0 in the bottom dock.
 	var toolbar := HBoxContainer.new()
 	toolbar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	root.add_child(toolbar)
+	add_child(toolbar)
 
 	_add_tb_btn(toolbar, "New", new_sequence)
 	_add_tb_btn(toolbar, "Load", _on_load_pressed)
@@ -104,12 +99,12 @@ func _build_ui() -> void:
 	_main_split.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_main_split.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_main_split.split_offset = -320
-	root.add_child(_main_split)
+	add_child(_main_split)
 
 	_timeline_scroll = ScrollContainer.new()
 	_timeline_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_timeline_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	_timeline_scroll.custom_minimum_size = Vector2(320, 200)
+	_timeline_scroll.custom_minimum_size = Vector2(320, 240)
 	_timeline_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
 	_timeline_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
 	_main_split.add_child(_timeline_scroll)
@@ -124,7 +119,7 @@ func _build_ui() -> void:
 	_timeline_scroll.resized.connect(_on_panel_resized)
 
 	var inspector := VBoxContainer.new()
-	inspector.custom_minimum_size = Vector2(280, 200)
+	inspector.custom_minimum_size = Vector2(280, 240)
 	inspector.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	inspector.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_main_split.add_child(inspector)
