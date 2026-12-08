@@ -2,8 +2,12 @@
 extends VBoxContainer
 ## Bottom-dock Sequencer: multi-track timeline, scrub, play, markers, bindings.
 
-const TRACK_H := 52
+const LANE_H_MIN := 44.0
+const LANE_H_MAX := 84.0
+const LANE_PAD_BOTTOM := 12.0
 const HEADER_W := 176
+const INSPECTOR_MIN_W := 240
+const INSPECTOR_MAX_W := 380
 const RULER_H := 28
 const PX_PER_SEC_DEFAULT := 56.0
 const HANDLE_W := 10.0
@@ -19,6 +23,7 @@ var _sequence: SequenceResource
 var _player: SequencePlayer
 
 var _px_per_sec: float = PX_PER_SEC_DEFAULT
+var _lane_h: float = LANE_H_MIN
 var _selected_clip: SequenceClip
 var _selected_marker: SequenceMarker
 var _selected_track: SequenceTrack
@@ -101,13 +106,17 @@ func _build_ui() -> void:
 	_main_split = HSplitContainer.new()
 	_main_split.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_main_split.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	_main_split.split_offset = -320
+	# Only the timeline expands, so offset 0 pins the inspector at its minimum width
+	# and a negative offset equals the inspector width (clamped in _on_main_split_dragged).
+	_main_split.split_offset = 0
+	_main_split.dragged.connect(_on_main_split_dragged)
 	add_child(_main_split)
 
 	_timeline_scroll = ScrollContainer.new()
 	_timeline_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_timeline_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	_timeline_scroll.custom_minimum_size = Vector2(320, 240)
+	_timeline_scroll.size_flags_stretch_ratio = 4.0
+	_timeline_scroll.custom_minimum_size = Vector2(320, RULER_H + LANE_H_MIN * 2.0)
 	_timeline_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
 	_timeline_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
 	_main_split.add_child(_timeline_scroll)
@@ -122,14 +131,15 @@ func _build_ui() -> void:
 	_timeline_scroll.resized.connect(_on_panel_resized)
 
 	var inspector := VBoxContainer.new()
-	inspector.custom_minimum_size = Vector2(280, 240)
+	inspector.custom_minimum_size = Vector2(INSPECTOR_MIN_W, 0)
 	inspector.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	inspector.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	inspector.size_flags_horizontal = Control.SIZE_FILL
 	_main_split.add_child(inspector)
 	_inspector_title = Label.new()
 	_inspector_title.text = "Inspector"
 	inspector.add_child(_inspector_title)
 	var insp_scroll := ScrollContainer.new()
+	insp_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	insp_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	insp_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	inspector.add_child(insp_scroll)
@@ -169,6 +179,11 @@ func _on_panel_resized() -> void:
 	_resize_timeline()
 	if _timeline:
 		_timeline.queue_redraw()
+
+
+func _on_main_split_dragged(offset: int) -> void:
+	if offset < -INSPECTOR_MAX_W:
+		_main_split.split_offset = -INSPECTOR_MAX_W
 
 
 func _try_load_default_demo() -> void:
@@ -264,16 +279,37 @@ func _resize_timeline() -> void:
 		dur = maxf(_sequence.duration, 1.0)
 		tracks = maxi(_sequence.tracks.size(), 1)
 	var content_w := HEADER_W + dur * _px_per_sec + 160.0
-	var content_h := RULER_H + tracks * TRACK_H + 24.0
-	var view_w := content_w
-	var view_h := content_h
+	var avail := Vector2.ZERO
 	if _timeline_scroll:
-		var avail: Vector2 = _timeline_scroll.size
-		if avail.x > 1.0:
-			view_w = maxf(content_w, avail.x)
-		if avail.y > 1.0:
-			view_h = maxf(content_h, avail.y)
-	_timeline.custom_minimum_size = Vector2(view_w, view_h)
+		avail = _timeline_scroll.size - _timeline_scroll.get_theme_stylebox(&"panel").get_minimum_size()
+	if avail.x <= 1.0 or avail.y <= 1.0:
+		_lane_h = LANE_H_MIN
+		_timeline.custom_minimum_size = Vector2(content_w, RULER_H + tracks * _lane_h + LANE_PAD_BOTTOM)
+		return
+
+	# Scrollbars take space from the viewport, so settle which ones will show before
+	# sizing lanes; otherwise filling the height exactly would itself trigger a scrollbar.
+	var h_bar := _timeline_scroll.get_h_scroll_bar().get_combined_minimum_size().y
+	var v_bar := _timeline_scroll.get_v_scroll_bar().get_combined_minimum_size().x
+	var min_content_h := RULER_H + tracks * LANE_H_MIN + LANE_PAD_BOTTOM
+	var need_h := content_w > avail.x
+	var need_v := false
+	for _pass in 2:
+		need_v = min_content_h > avail.y - (h_bar if need_h else 0.0)
+		need_h = content_w > avail.x - (v_bar if need_v else 0.0)
+	var view := Vector2(avail.x - (v_bar if need_v else 0.0), avail.y - (h_bar if need_h else 0.0))
+
+	_lane_h = clampf(floorf((view.y - RULER_H) / tracks), LANE_H_MIN, LANE_H_MAX)
+	var content_h := RULER_H + tracks * _lane_h
+	if need_v:
+		content_h += LANE_PAD_BOTTOM
+	var new_min := Vector2(maxf(content_w, view.x), maxf(content_h, view.y))
+	if new_min != _timeline.custom_minimum_size:
+		_timeline.custom_minimum_size = new_min
+		# ScrollContainer only refreshes its cached largest-child size in get_minimum_size(),
+		# which otherwise runs deferred after the pending sort and leaves scrollbars stale.
+		_timeline_scroll.get_combined_minimum_size()
+		_timeline_scroll.queue_sort()
 
 
 func new_sequence() -> void:
@@ -520,39 +556,41 @@ func _on_timeline_draw() -> void:
 		c.draw_string(font, Vector2(HEADER_W + 12, RULER_H + 36), "New Sequence to begin", HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, font_dim)
 		return
 
+	var lane_h := _lane_h
 	var lane_count := maxi(_sequence.tracks.size(), 1)
 	for i in lane_count:
-		var y := float(RULER_H + i * TRACK_H)
+		var y := RULER_H + i * lane_h
 		var lane_bg := bg2 if i % 2 == 0 else bg
 		var track: SequenceTrack = _sequence.tracks[i] if i < _sequence.tracks.size() else null
 		if track and track.muted:
 			lane_bg = lane_bg.darkened(0.22)
-		c.draw_rect(Rect2(0, y, c.size.x, TRACK_H), lane_bg)
-		c.draw_line(Vector2(0, y + TRACK_H), Vector2(c.size.x, y + TRACK_H), grid, 1.0)
+		c.draw_rect(Rect2(0, y, c.size.x, lane_h), lane_bg)
+		c.draw_line(Vector2(0, y + lane_h), Vector2(c.size.x, y + lane_h), grid, 1.0)
 
 		var header_bg := bg3
 		if track and track == _selected_track:
 			header_bg = header_bg.lerp(accent, 0.18)
-		c.draw_rect(Rect2(0, y, HEADER_W, TRACK_H), header_bg)
-		c.draw_line(Vector2(HEADER_W, y), Vector2(HEADER_W, y + TRACK_H), grid, 1.0)
+		c.draw_rect(Rect2(0, y, HEADER_W, lane_h), header_bg)
+		c.draw_line(Vector2(HEADER_W, y), Vector2(HEADER_W, y + lane_h), grid, 1.0)
 
 		if track == null:
 			continue
 
 		var mute_col := accent if track.muted else font_dim
 		var solo_col := _theme_color(&"warning_color", &"Editor", Color(0.95, 0.72, 0.25)) if track.solo else font_dim
-		c.draw_string(font, Vector2(8, y + TRACK_H * 0.62), "M", HORIZONTAL_ALIGNMENT_LEFT, -1, small_size, mute_col)
-		c.draw_string(font, Vector2(28, y + TRACK_H * 0.62), "S", HORIZONTAL_ALIGNMENT_LEFT, -1, small_size, solo_col)
+		var baseline := _centered_baseline(font, small_size, y, lane_h)
+		c.draw_string(font, Vector2(8, baseline), "M", HORIZONTAL_ALIGNMENT_LEFT, -1, small_size, mute_col)
+		c.draw_string(font, Vector2(28, baseline), "S", HORIZONTAL_ALIGNMENT_LEFT, -1, small_size, solo_col)
 
 		var label := "%s  ·  %s" % [track.name, track.kind_name()]
-		c.draw_string(font, Vector2(48, y + TRACK_H * 0.62), label, HORIZONTAL_ALIGNMENT_LEFT, HEADER_W - 56, small_size, font_col)
+		c.draw_string(font, Vector2(48, baseline), label, HORIZONTAL_ALIGNMENT_LEFT, HEADER_W - 56, small_size, font_col)
 
 		for clip in track.clips:
 			if clip:
 				_draw_clip(c, clip, track, y, font, small_size)
 
-	# Fill leftover lane area under the last track so the dock doesn't look empty.
-	var content_bottom := float(RULER_H + lane_count * TRACK_H)
+	# Lanes cap at LANE_H_MAX, so a very tall dock can still leave space under the last track.
+	var content_bottom := RULER_H + lane_count * lane_h
 	if content_bottom < c.size.y:
 		c.draw_rect(Rect2(0, content_bottom, c.size.x, c.size.y - content_bottom), bg.darkened(0.08))
 		c.draw_line(Vector2(HEADER_W, content_bottom), Vector2(HEADER_W, c.size.y), grid, 1.0)
@@ -586,7 +624,7 @@ func _on_timeline_draw() -> void:
 func _draw_clip(c: Control, clip: SequenceClip, track: SequenceTrack, y: float, font: Font, font_size: int) -> void:
 	var x := HEADER_W + clip.start * _px_per_sec
 	var w := maxf(clip.length * _px_per_sec, HANDLE_W * 2.0 + 12.0)
-	var h := TRACK_H - CLIP_INSET * 2.0
+	var h := _lane_h - CLIP_INSET * 2.0
 	var rect := Rect2(x, y + CLIP_INSET, w, h)
 	var selected := clip == _selected_clip
 	var base := _kind_accent(track.kind)
@@ -631,7 +669,11 @@ func _draw_clip(c: Control, clip: SequenceClip, track: SequenceTrack, y: float, 
 	if track.muted:
 		text_col = _theme_color(&"font_disabled_color", &"Editor", text_col.darkened(0.3))
 	var text_w := maxf(rect.size.x - HANDLE_W * 2.0 - 8.0, 8.0)
-	c.draw_string(font, Vector2(rect.position.x + HANDLE_W + 2.0, rect.position.y + rect.size.y * 0.68), text, HORIZONTAL_ALIGNMENT_LEFT, text_w, font_size, text_col)
+	c.draw_string(font, Vector2(rect.position.x + HANDLE_W + 2.0, _centered_baseline(font, font_size, rect.position.y, rect.size.y)), text, HORIZONTAL_ALIGNMENT_LEFT, text_w, font_size, text_col)
+
+
+func _centered_baseline(font: Font, font_size: int, top: float, height: float) -> float:
+	return top + (height - font.get_height(font_size)) * 0.5 + font.get_ascent(font_size)
 
 
 func _on_timeline_gui_input(event: InputEvent) -> void:
@@ -661,7 +703,7 @@ func _on_press(pos: Vector2) -> void:
 	if _sequence == null:
 		return
 	if pos.x < HEADER_W and pos.y >= RULER_H:
-		var ti := int((pos.y - RULER_H) / TRACK_H)
+		var ti := int((pos.y - RULER_H) / _lane_h)
 		if ti >= 0 and ti < _sequence.tracks.size():
 			_selected_track = _sequence.tracks[ti]
 			if pos.x < MUTE_HIT_W:
@@ -689,8 +731,8 @@ func _on_press(pos: Vector2) -> void:
 
 	for i in _sequence.tracks.size():
 		var track: SequenceTrack = _sequence.tracks[i]
-		var y := float(RULER_H + i * TRACK_H)
-		if pos.y < y or pos.y > y + TRACK_H:
+		var y := RULER_H + i * _lane_h
+		if pos.y < y or pos.y > y + _lane_h:
 			continue
 		_selected_track = track
 		if track == null:
