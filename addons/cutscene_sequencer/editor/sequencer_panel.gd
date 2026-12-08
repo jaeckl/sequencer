@@ -225,6 +225,10 @@ func _try_load_default_demo() -> void:
 		return
 	if ResourceLoader.exists(path):
 		load_sequence_path(path)
+	# Optional one-shot for automated screenshots (flag file).
+	if FileAccess.file_exists("/tmp/sequencer_open_import"):
+		DirAccess.remove_absolute("/tmp/sequencer_open_import")
+		call_deferred("open_animation_import")
 
 
 func set_sequence(seq: SequenceResource) -> void:
@@ -1053,13 +1057,17 @@ func _update_binding_status() -> void:
 		_binding_label.text = "bindings: —"
 		_binding_label.remove_theme_color_override(&"font_color")
 		return
-	var missing := PackedStringArray()
 	var root := _edited_scene_root()
+	if root == null:
+		_binding_label.text = "bindings: (open a scene)"
+		_binding_label.add_theme_color_override(&"font_color", _theme_color(&"font_disabled_color", &"Editor", Color(0.6, 0.6, 0.65)))
+		return
+	var missing := PackedStringArray()
 	for b in _sequence.bindings:
 		if b == null or not b.required:
 			continue
 		var ok := false
-		if root and not b.default_path.is_empty():
+		if not b.default_path.is_empty():
 			ok = root.get_node_or_null(b.default_path) != null
 		if not ok:
 			missing.append(String(b.slot_name))
