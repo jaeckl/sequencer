@@ -10,6 +10,8 @@ const _HANDLER_RESPAWN := preload("res://addons/cutscene_sequencer/runtime/handl
 const _HANDLER_METHOD := preload("res://addons/cutscene_sequencer/runtime/handlers/sequence_clip_handler_method.gd")
 const _HANDLER_SIGNAL := preload("res://addons/cutscene_sequencer/runtime/handlers/sequence_clip_handler_signal.gd")
 const _HANDLER_TWEEN := preload("res://addons/cutscene_sequencer/runtime/handlers/sequence_clip_handler_tween.gd")
+const _HANDLER_SEQUENCE := preload("res://addons/cutscene_sequencer/runtime/handlers/sequence_clip_handler_sequence.gd")
+const _HANDLER_BRANCH := preload("res://addons/cutscene_sequencer/runtime/handlers/sequence_clip_handler_branch.gd")
 const _HANDLER_SCENE := preload("res://addons/cutscene_sequencer/runtime/handlers/sequence_clip_handler_scene.gd")
 const _HANDLER_CAMERA := preload("res://addons/cutscene_sequencer/runtime/handlers/sequence_clip_handler_camera.gd")
 const _HANDLER_PROPERTY := preload("res://addons/cutscene_sequencer/runtime/handlers/sequence_clip_handler_property.gd")
@@ -30,6 +32,8 @@ static func ensure_builtins() -> void:
 	_register_builtin(&"method", "Method", &"Callable", _HANDLER_METHOD.new())
 	_register_builtin(&"signal", "Signal", &"Signal", _HANDLER_SIGNAL.new())
 	_register_builtin(&"tween", "Tween", &"Tween", _HANDLER_TWEEN.new())
+	_register_builtin(&"sequence", "Sequence", &"Animation", _HANDLER_SEQUENCE.new())
+	_register_builtin(&"branch", "Branch", &"GuiTabMenuHl", _HANDLER_BRANCH.new())
 	# Legacy aliases kept for old resources / track kinds.
 	_register_builtin(&"scene", "Scene (legacy)", &"PackedScene", _HANDLER_SCENE.new())
 	_register_builtin(&"camera", "Camera", &"Camera3D", _HANDLER_CAMERA.new())
@@ -107,7 +111,7 @@ static func list_authoring_ids() -> PackedStringArray:
 	ensure_builtins()
 	var order := [
 		&"animation", &"wait", &"audio", &"spawn", &"respawn",
-		&"method", &"signal", &"tween",
+		&"method", &"signal", &"tween", &"sequence", &"branch",
 	]
 	var out := PackedStringArray()
 	for id in order:

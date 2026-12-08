@@ -13,7 +13,35 @@ func _run() -> void:
 	var player: SequencePlayer = SequencePlayer.new()
 	host.add_child(player)
 
-	var seq: SequenceResource = SampleSequenceFactory.build()
+	var seq := SequenceResource.new()
+	seq.title = "Clock Smoke"
+	seq.duration = 4.0
+	var actor := SequenceTrack.new()
+	actor.name = "Actor"
+	actor.kind = SequenceTrack.Kind.ANIMATION
+	var wait_clip := SequenceClip.new()
+	wait_clip.id = &"w"
+	wait_clip.clip_kind = &"wait"
+	wait_clip.start = 1.0
+	wait_clip.length = 0.8
+	var wait := SequenceWait.new()
+	wait.wait_kind = SequenceWait.WaitKind.TIMEOUT
+	wait.timeout_sec = 0.5
+	wait.scope = SequenceWait.Scope.MASTER
+	wait_clip.wait = wait
+	actor.clips.append(wait_clip)
+	seq.tracks.append(actor)
+	var audio := SequenceTrack.new()
+	audio.name = "AudioBed"
+	audio.kind = SequenceTrack.Kind.AUDIO
+	audio.layer_mode = SequenceTrack.LayerMode.INDEPENDENT
+	var bed := SequenceClip.new()
+	bed.id = &"bed"
+	bed.clip_kind = &"audio"
+	bed.start = 0.0
+	bed.length = 4.0
+	audio.clips.append(bed)
+	seq.tracks.append(audio)
 	player.sequence = seq
 
 	var events: PackedStringArray = PackedStringArray()
@@ -23,7 +51,6 @@ func _run() -> void:
 	player.finished.connect(func(skipped): events.append("finished:%s" % skipped))
 
 	player.play(0.0)
-	# Pump player directly (SceneTree -s does not always idle-process children).
 	var saw_indep_during_wait := false
 	for _i in 300:
 		player._process(1.0 / 60.0)

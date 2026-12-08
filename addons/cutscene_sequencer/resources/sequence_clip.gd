@@ -58,6 +58,20 @@ extends Resource
 @export_range(0.0, 5.0, 0.01) var audio_fade_out: float = 0.0
 @export_range(0.0, 5.0, 0.01) var skip_fade_sec: float = 0.0
 
+# --- Nested Sequence ---
+@export var nested_sequence: SequenceResource
+## Optional library entry name (resolved via parent SequencePlayer.sequence_library).
+@export var nested_library_name: StringName = &""
+@export var nested_time_scale: float = 1.0
+
+# --- Branch ---
+## Method on binding target returning bool (empty → false arm / fail policy).
+@export var branch_condition_method: StringName = &""
+@export var branch_true_goto: StringName = &""
+@export var branch_false_goto: StringName = &""
+## If condition missing/errors, take false arm when true.
+@export var branch_fail_to_false: bool = true
+
 ## Optional wait attached to clip enter (blocks scoped clock until resolved).
 ## Also used as the Wait clip kind's condition resource.
 @export var wait: SequenceWait
