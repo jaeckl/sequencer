@@ -28,11 +28,11 @@ func on_tick(ctx, local_t: float) -> void:
 	if clip == null or clip.audio_fade_out <= 0.0:
 		return
 	var node: Node = ctx.target
-	var remaining := clip.length - local_t / maxf(clip.rate, 0.0001)
-	if remaining > clip.audio_fade_out:
+	var remaining: float = float(clip.length) - local_t / maxf(float(clip.rate), 0.0001)
+	if remaining > float(clip.audio_fade_out):
 		return
-	var alpha := clampf(remaining / maxf(clip.audio_fade_out, 0.0001), 0.0, 1.0)
-	var vol := lerpf(-40.0, clip.audio_volume_db, alpha)
+	var alpha := clampf(remaining / maxf(float(clip.audio_fade_out), 0.0001), 0.0, 1.0)
+	var vol := lerpf(-40.0, float(clip.audio_volume_db), alpha)
 	if node is AudioStreamPlayer:
 		(node as AudioStreamPlayer).volume_db = vol
 	elif node is AudioStreamPlayer2D:
