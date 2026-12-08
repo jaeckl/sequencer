@@ -11,6 +11,8 @@ extends Resource
 ## Timeline-level waits (evaluated when playhead reaches their attached marker time via clip, or listed here with time via triggers).
 @export var waits: Array[SequenceWait] = []
 @export var triggers: Array[SequenceTrigger] = []
+## Explicit sync barriers (WAIT_TRACK_TIME / WAIT_CLOCK / WAIT_EVENT).
+@export var sync_points: Array[SequenceSyncPoint] = []
 
 
 func find_marker(marker_id: StringName) -> SequenceMarker:

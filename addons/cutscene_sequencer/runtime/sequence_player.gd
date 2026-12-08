@@ -12,6 +12,8 @@ signal aborted(reason: String)
 signal playhead_changed(time: float)
 signal wait_started(wait: SequenceWait)
 signal wait_finished(wait: SequenceWait)
+signal sync_started(sync: SequenceSyncPoint)
+signal sync_finished(sync: SequenceSyncPoint)
 signal trigger_fired(trigger: SequenceTrigger)
 signal binding_missing(slot: StringName)
 
@@ -72,6 +74,16 @@ var _wait_deadline: float = -1.0
 var _wait_signal_connected: bool = false
 var _wait_paused_clock: StringName = &""
 
+# Nested sequences: clip.id → child SequencePlayer
+var _nested_players: Dictionary = {}
+var _nested_waiter_clock: Dictionary = {} # clip.id → StringName
+
+# Sync points
+var _sync_armed: Dictionary = {} # int index → true
+var _sync_active: Dictionary = {} # int index → SequenceSyncPoint
+var _sync_paused_clock: Dictionary = {} # int index → StringName
+var _active_sync_tooltip: String = ""
+
 
 func _ready() -> void:
 	_ClipRegistry.ensure_builtins()
@@ -103,11 +115,14 @@ func _process(delta: float) -> void:
 		return
 	if _waiting:
 		_poll_wait(delta)
+	_poll_sync_points(delta)
+	_pump_nested(delta)
 	_advance_clocks(delta)
 	_sync_playhead_from_master()
 	_update_all_tracks(true)
 	_fire_time_triggers_master()
-	if not _clock_paused.get(MASTER_CLOCK, false) and _playhead >= sequence.duration and not _waiting:
+	_arm_sync_points()
+	if not _clock_paused.get(MASTER_CLOCK, false) and _playhead >= sequence.duration and not _waiting and _sync_active.is_empty() and _nested_players.is_empty():
 		_finish_playback(false)
 
 
@@ -139,8 +154,194 @@ func get_active_wait_track() -> SequenceTrack:
 	return _active_wait_track
 
 
+func get_active_sync_tooltip() -> String:
+	return _active_sync_tooltip
+
+
 func get_resolved_bindings() -> Dictionary:
 	return _resolved.duplicate()
+
+
+## Public marker seek (Branch clips / markers).
+func goto_marker(marker_id: StringName) -> void:
+	_goto_marker(marker_id)
+
+
+func start_nested_sequence(clip: SequenceClip, track: SequenceTrack = null) -> void:
+	if clip == null:
+		return
+	stop_nested_sequence(clip.id)
+	var child_seq := _resolve_nested_sequence(clip)
+	if child_seq == null:
+		push_warning("SequencePlayer: nested sequence missing for clip '%s'" % String(clip.id))
+		return
+	var child := SequencePlayer.new()
+	child.name = "Nested_%s" % String(clip.id)
+	child.process_in_editor = true
+	child.process_mode = Node.PROCESS_MODE_DISABLED # parent pumps (scaled + headless-safe)
+	child.binding_root = binding_root
+	child.sequence_library = sequence_library
+	# Inherit parent slots by name (locked §9).
+	child.binding_overrides = binding_overrides.duplicate()
+	for slot in _resolved.keys():
+		if not child.binding_overrides.has(slot) and _resolved[slot] != null:
+			child.binding_overrides[slot] = _resolved[slot]
+	child.lock_camera = lock_camera
+	child.lock_input = lock_input
+	add_child(child)
+	child.sequence = child_seq
+	_nested_players[clip.id] = child
+	var waiter := track.effective_clock_id() if track else MASTER_CLOCK
+	_nested_waiter_clock[clip.id] = waiter
+	_clock_paused[waiter] = true
+	if waiter == MASTER_CLOCK:
+		_pause_followers_of_master(true)
+	child.finished.connect(func(_skipped: bool): _on_nested_finished(clip.id), CONNECT_ONE_SHOT)
+	var scale := maxf(clip.nested_time_scale, 0.0001)
+	child.set_meta("nested_time_scale", scale)
+	child.play(0.0)
+
+
+func stop_nested_sequence(clip_id: StringName) -> void:
+	if not _nested_players.has(clip_id):
+		return
+	var child: SequencePlayer = _nested_players[clip_id]
+	_nested_players.erase(clip_id)
+	var waiter: StringName = _nested_waiter_clock.get(clip_id, MASTER_CLOCK)
+	_nested_waiter_clock.erase(clip_id)
+	if child and is_instance_valid(child):
+		child.stop()
+		child.queue_free()
+	_clock_paused[waiter] = false
+	if waiter == MASTER_CLOCK:
+		_pause_followers_of_master(false)
+
+
+func skip_nested_sequence(clip_id: StringName) -> void:
+	if not _nested_players.has(clip_id):
+		# Ensure end-state: start then skip if resource exists on active clips.
+		return
+	var child: SequencePlayer = _nested_players[clip_id]
+	if child and is_instance_valid(child):
+		child.request_skip()
+
+
+func _resolve_nested_sequence(clip: SequenceClip) -> SequenceResource:
+	if clip.nested_sequence != null:
+		return clip.nested_sequence
+	if sequence_library and not String(clip.nested_library_name).is_empty():
+		if sequence_library.has_sequence(clip.nested_library_name):
+			return sequence_library.get_sequence(clip.nested_library_name)
+	return null
+
+
+func _on_nested_finished(clip_id: StringName) -> void:
+	stop_nested_sequence(clip_id)
+
+
+func _pump_nested(delta: float) -> void:
+	for clip_id in _nested_players.keys():
+		var child: SequencePlayer = _nested_players[clip_id]
+		if child == null or not is_instance_valid(child):
+			continue
+		if not child.is_playing():
+			continue
+		var scale := float(child.get_meta("nested_time_scale", 1.0))
+		# Manual pump covers SceneTree -s / headless where child idle may lag.
+		child._process(delta * scale)
+
+
+func _arm_sync_points() -> void:
+	if sequence == null:
+		return
+	var prev := float(_prev_clock_time.get(MASTER_CLOCK, _playhead))
+	var now := float(_clock_time.get(MASTER_CLOCK, _playhead))
+	for i in sequence.sync_points.size():
+		if _sync_armed.has(i) or _sync_active.has(i):
+			continue
+		var sp: SequenceSyncPoint = sequence.sync_points[i]
+		if sp == null:
+			continue
+		if prev < sp.arm_time and now >= sp.arm_time:
+			_activate_sync(i, sp)
+
+
+func _activate_sync(index: int, sp: SequenceSyncPoint) -> void:
+	_sync_armed[index] = true
+	_sync_active[index] = sp
+	var waiter := sp.waiter_clock_id if not String(sp.waiter_clock_id).is_empty() else MASTER_CLOCK
+	_sync_paused_clock[index] = waiter
+	_clock_paused[waiter] = true
+	if waiter == MASTER_CLOCK:
+		_pause_followers_of_master(true)
+	_active_sync_tooltip = sp.tooltip_text()
+	sync_started.emit(sp)
+	if sp.mode == SequenceSyncPoint.Mode.WAIT_EVENT and sp.event:
+		begin_scoped_wait(sp.event, null)
+
+
+func _poll_sync_points(_delta: float) -> void:
+	if _sync_active.is_empty():
+		_active_sync_tooltip = ""
+		return
+	var done: Array = []
+	for index in _sync_active.keys():
+		var sp: SequenceSyncPoint = _sync_active[index]
+		if sp == null:
+			done.append(index)
+			continue
+		if _sync_condition_met(sp):
+			done.append(index)
+	for index in done:
+		_complete_sync(index)
+
+
+func _sync_condition_met(sp: SequenceSyncPoint) -> bool:
+	match sp.mode:
+		SequenceSyncPoint.Mode.WAIT_CLOCK:
+			return get_clock_time(sp.target_clock_id) >= sp.target_time
+		SequenceSyncPoint.Mode.WAIT_TRACK_TIME:
+			var track := _find_track_by_name(sp.target_track_name)
+			if track == null:
+				push_warning("SequenceSyncPoint: unknown track '%s'" % sp.target_track_name)
+				return true
+			return get_clock_time(track.effective_clock_id()) >= sp.target_time
+		SequenceSyncPoint.Mode.WAIT_EVENT:
+			# Completed via wait machinery; treat as done when not waiting that event.
+			return not _waiting
+	return true
+
+
+func _complete_sync(index: int) -> void:
+	var sp: SequenceSyncPoint = _sync_active.get(index)
+	var waiter: StringName = _sync_paused_clock.get(index, MASTER_CLOCK)
+	_sync_active.erase(index)
+	_sync_paused_clock.erase(index)
+	_clock_paused[waiter] = false
+	if waiter == MASTER_CLOCK:
+		_pause_followers_of_master(false)
+	if sp:
+		sync_finished.emit(sp)
+	if _sync_active.is_empty():
+		_active_sync_tooltip = ""
+	else:
+		var first: SequenceSyncPoint = _sync_active.values()[0]
+		_active_sync_tooltip = first.tooltip_text() if first else ""
+
+
+func _find_track_by_name(track_name: String) -> SequenceTrack:
+	if sequence == null or track_name.is_empty():
+		return null
+	for t in sequence.tracks:
+		if t and t.name == track_name:
+			return t
+	return null
+
+
+func find_track_index(track: SequenceTrack) -> int:
+	if sequence == null or track == null:
+		return -1
+	return sequence.tracks.find(track)
 
 
 func play(from_time: float = -1.0) -> void:
@@ -174,6 +375,8 @@ func stop() -> void:
 	_playing = false
 	_paused = false
 	clear_active_wait()
+	_clear_all_nested()
+	_clear_sync_state()
 	_apply_authority(false)
 	_cleanup_spawned()
 	_set_all_clocks(0.0)
@@ -187,8 +390,12 @@ func request_skip() -> void:
 		return
 	if not _playing:
 		play(0.0)
+	# Nested first (recursive skip).
+	for clip_id in _nested_players.keys():
+		skip_nested_sequence(clip_id)
 	_apply_end_state_plan()
 	clear_active_wait()
+	_clear_sync_state()
 	_set_all_clocks(sequence.duration)
 	_sync_playhead_from_master()
 	_finish_playback(true)
@@ -348,9 +555,31 @@ func _clear_runtime_state() -> void:
 	_active_clip_ids.clear()
 	_fired_time_triggers.clear()
 	clear_active_wait()
+	_clear_all_nested()
+	_clear_sync_state()
 	_cleanup_spawned()
 	_goto_guard = 0
 	_finish_skipped = false
+
+
+func _clear_all_nested() -> void:
+	var ids: Array = _nested_players.keys()
+	for clip_id in ids:
+		stop_nested_sequence(clip_id)
+	_nested_players.clear()
+	_nested_waiter_clock.clear()
+
+
+func _clear_sync_state() -> void:
+	for index in _sync_paused_clock.keys():
+		var waiter: StringName = _sync_paused_clock[index]
+		_clock_paused[waiter] = false
+		if waiter == MASTER_CLOCK:
+			_pause_followers_of_master(false)
+	_sync_armed.clear()
+	_sync_active.clear()
+	_sync_paused_clock.clear()
+	_active_sync_tooltip = ""
 
 
 func _init_clocks() -> void:
@@ -437,6 +666,8 @@ func _finish_playback(skipped: bool) -> void:
 	_paused = false
 	_finish_skipped = skipped
 	clear_active_wait()
+	_clear_all_nested()
+	_clear_sync_state()
 	_apply_authority(false)
 	finished.emit(skipped)
 
@@ -453,13 +684,15 @@ func _apply_end_state_plan() -> void:
 			var kind := clip.effective_kind(track)
 			# EndStatePlan: animation/wait/audio/spawn/respawn/tween (+ method/signal if run_on_skip).
 			match kind:
-				&"animation", &"wait", &"audio", &"spawn", &"respawn", &"tween", &"property", &"scene":
+				&"animation", &"wait", &"audio", &"spawn", &"respawn", &"tween", &"property", &"scene", &"sequence":
 					pass
 				&"method", &"signal":
 					if clip.run_on_skip:
 						pass
 					else:
 						continue
+				&"branch":
+					continue
 				_:
 					continue
 			var ctx = _make_context(track, clip, false)

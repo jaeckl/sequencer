@@ -61,6 +61,10 @@ func is_independent() -> bool:
 	return layer_mode == LayerMode.INDEPENDENT
 
 
+func is_additive() -> bool:
+	return layer_mode == LayerMode.ADDITIVE
+
+
 ## Effective clock id for this track (Independent shortcut auto-binds).
 func effective_clock_id() -> StringName:
 	if not String(clock_id).is_empty():
