@@ -1,0 +1,17 @@
+; Engine configuration file.
+config_version=5
+
+[application]
+
+config/name="Cutscene Sequencer Demo"
+config/description="Demo project for the Cutscene Sequencer Godot 4 editor plugin."
+run/main_scene="res://demo/demo.tscn"
+config/features=PackedStringArray("4.2", "Forward Plus")
+
+[editor_plugins]
+
+enabled=PackedStringArray("res://addons/cutscene_sequencer/plugin.cfg")
+
+[rendering]
+
+renderer/rendering_method="gl_compatibility"
