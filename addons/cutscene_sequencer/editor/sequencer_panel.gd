@@ -62,6 +62,7 @@ func _ready() -> void:
 	_refresh_inspector()
 	_update_binding_status()
 	call_deferred("_on_panel_resized")
+	call_deferred("_try_load_default_demo")
 
 
 func _build_ui() -> void:
@@ -74,9 +75,11 @@ func _build_ui() -> void:
 	_add_tb_btn(toolbar, "Load", _on_load_pressed)
 	_add_tb_btn(toolbar, "Save", _on_save_pressed)
 	_seq_path_edit = LineEdit.new()
-	_seq_path_edit.placeholder_text = "res://demo/sample_sequence.tres"
+	_seq_path_edit.placeholder_text = "res://path/to/sequence.tres"
+	_seq_path_edit.text = "res://demo/sample_sequence.tres"
 	_seq_path_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_seq_path_edit.custom_minimum_size = Vector2(220, 0)
+	_seq_path_edit.text_submitted.connect(func(t): load_sequence_path(t.strip_edges()))
 	toolbar.add_child(_seq_path_edit)
 	toolbar.add_child(VSeparator.new())
 	_add_tb_btn(toolbar, "Play", play_from_cursor)
@@ -145,7 +148,11 @@ func _add_tb_btn(parent: Control, text: String, cb: Callable) -> void:
 
 
 func _on_load_pressed() -> void:
-	load_sequence_path(_seq_path_edit.text.strip_edges())
+	var path := _seq_path_edit.text.strip_edges()
+	if path.is_empty():
+		path = _seq_path_edit.placeholder_text.strip_edges()
+		_seq_path_edit.text = path
+	load_sequence_path(path)
 
 
 func _on_save_pressed() -> void:
@@ -162,6 +169,16 @@ func _on_panel_resized() -> void:
 	_resize_timeline()
 	if _timeline:
 		_timeline.queue_redraw()
+
+
+func _try_load_default_demo() -> void:
+	if _sequence != null or _seq_path_edit == null:
+		return
+	var path := _seq_path_edit.text.strip_edges()
+	if path.is_empty():
+		return
+	if ResourceLoader.exists(path):
+		load_sequence_path(path)
 
 
 func set_sequence(seq: SequenceResource) -> void:
@@ -470,17 +487,18 @@ func _on_timeline_draw() -> void:
 	var font := _theme_font()
 	var font_size := _theme_font_size(&"main_size", &"EditorFonts", 13)
 	var small_size := maxi(font_size - 2, 11)
-	var bg := _theme_color(&"dark_color_1", &"Editor", Color(0.12, 0.13, 0.15))
-	var bg2 := _theme_color(&"dark_color_2", &"Editor", Color(0.15, 0.16, 0.18))
+	# Prefer Editor dark_color_* so the dock matches surrounding bottom panels.
+	var bg := _theme_color(&"dark_color_2", &"Editor", Color(0.15, 0.16, 0.18))
+	var bg2 := _theme_color(&"dark_color_1", &"Editor", Color(0.12, 0.13, 0.15))
 	var bg3 := _theme_color(&"dark_color_3", &"Editor", Color(0.18, 0.19, 0.21))
 	var font_col := _theme_color(&"font_color", &"Editor", Color(0.875, 0.875, 0.882))
 	var font_dim := _theme_color(&"font_disabled_color", &"Editor", Color(0.55, 0.55, 0.58))
-	var grid := _theme_color(&"contrast_color_1", &"Editor", Color(0.3, 0.3, 0.33)).lerp(bg, 0.55)
+	var grid := _theme_color(&"contrast_color_1", &"Editor", Color(0.3, 0.3, 0.33)).lerp(bg, 0.45)
 	var accent := _theme_color(&"accent_color", &"Editor", Color(0.27, 0.55, 0.95))
 	var axis := _theme_color(&"axis_z_color", &"Editor", Color(0.9, 0.35, 0.35))
 
 	c.draw_rect(Rect2(Vector2.ZERO, c.size), bg)
-	c.draw_rect(Rect2(0, 0, c.size.x, RULER_H), bg3)
+	c.draw_rect(Rect2(0, 0, c.size.x, RULER_H), bg3.lerp(bg, 0.15))
 	c.draw_line(Vector2(0, RULER_H), Vector2(c.size.x, RULER_H), grid, 1.0)
 
 	var dur := _sequence.duration if _sequence else 5.0
