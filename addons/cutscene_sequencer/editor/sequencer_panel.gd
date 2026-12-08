@@ -12,6 +12,7 @@ const HEADER_W := 200
 const INSPECTOR_MIN_W := 200
 const INSPECTOR_MAX_W := 280
 const RULER_H := 24
+const MARKER_ROW_H := 18.0
 const PX_PER_SEC_DEFAULT := 56.0
 const HANDLE_W := 6.0
 const CLIP_INSET := 3.0
@@ -19,6 +20,7 @@ const CLIP_RADIUS := 4
 const HEADER_ICON := 16.0
 const HEADER_BTN_W := 18.0
 const HEADER_BTN_GAP := 2.0
+const SNAP_STEPS := [0.05, 0.1, 0.25, 0.5, 1.0]
 
 signal sequence_changed
 
@@ -39,9 +41,17 @@ var _drag_origin_start: float = 0.0
 var _drag_origin_length: float = 0.0
 var _drag_origin_time: float = 0.0
 
+# Freeform timeline assists (not Machine-style fixed sections).
+var _show_grid: bool = true
+var _snap_enabled: bool = true
+var _snap_step: float = 0.1
+
 var _seq_path_edit: LineEdit
 var _playhead_label: Label
 var _binding_label: Label
+var _grid_toggle: CheckBox
+var _snap_toggle: CheckBox
+var _snap_step_opt: OptionButton
 var _timeline: Control
 var _timeline_scroll: ScrollContainer
 var _main_split: HSplitContainer
@@ -100,6 +110,29 @@ func _build_ui() -> void:
 	_add_tb_btn(toolbar, "Import anim…", open_animation_import)
 	_add_tb_btn(toolbar, "+Marker", add_marker_at_playhead)
 	_add_tb_btn(toolbar, "+Slot", add_binding_slot)
+	toolbar.add_child(VSeparator.new())
+	_grid_toggle = CheckBox.new()
+	_grid_toggle.text = "Grid"
+	_grid_toggle.button_pressed = _show_grid
+	_grid_toggle.tooltip_text = "Show vertical grid lines on the track area"
+	_grid_toggle.toggled.connect(_on_grid_toggled)
+	toolbar.add_child(_grid_toggle)
+	_snap_toggle = CheckBox.new()
+	_snap_toggle.text = "Snap"
+	_snap_toggle.button_pressed = _snap_enabled
+	_snap_toggle.tooltip_text = "Snap clip/marker/scrub times to the grid step"
+	_snap_toggle.toggled.connect(_on_snap_toggled)
+	toolbar.add_child(_snap_toggle)
+	_snap_step_opt = OptionButton.new()
+	_snap_step_opt.tooltip_text = "Snap step (seconds)"
+	for s in SNAP_STEPS:
+		var step := float(s)
+		_snap_step_opt.add_item("%.2f s" % step)
+		_snap_step_opt.set_item_metadata(_snap_step_opt.item_count - 1, step)
+		if is_equal_approx(step, _snap_step):
+			_snap_step_opt.select(_snap_step_opt.item_count - 1)
+	_snap_step_opt.item_selected.connect(_on_snap_step_selected)
+	toolbar.add_child(_snap_step_opt)
 	_playhead_label = Label.new()
 	_playhead_label.text = "t=0.00"
 	toolbar.add_child(_playhead_label)
@@ -126,10 +159,9 @@ func _build_ui() -> void:
 	_timeline_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_timeline_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_timeline_scroll.size_flags_stretch_ratio = 4.0
-	_timeline_scroll.custom_minimum_size = Vector2(320, RULER_H + LANE_H_MIN * 2.0)
+	_timeline_scroll.custom_minimum_size = Vector2(320, RULER_H + MARKER_ROW_H + LANE_H_MIN * 2.0)
 	_timeline_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
 	_timeline_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
-	# Empty dock space under compact lanes uses panel bg — not mistaken for a tall track.
 	var scroll_sb := StyleBoxFlat.new()
 	scroll_sb.bg_color = _theme_color(&"dark_color_1", &"Editor", Color(0.12, 0.13, 0.15))
 	scroll_sb.set_content_margin_all(0)
@@ -138,9 +170,9 @@ func _build_ui() -> void:
 
 	_timeline = Control.new()
 	_timeline.mouse_filter = Control.MOUSE_FILTER_STOP
-	# Horizontal expand for wide timelines; vertical stays content-sized (compact lanes).
+	# Fill the tracks view: canvas expands to dock height; lanes stay compact.
 	_timeline.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_timeline.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	_timeline.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_timeline.draw.connect(_on_timeline_draw)
 	_timeline.gui_input.connect(_on_timeline_gui_input)
 	_timeline_scroll.add_child(_timeline)
@@ -436,6 +468,36 @@ func _header_mute_rect(y: float, lane_h: float) -> Rect2:
 	return Rect2(x, y + (lane_h - HEADER_BTN_W) * 0.5, HEADER_BTN_W, HEADER_BTN_W)
 
 
+func _tracks_top() -> float:
+	return float(RULER_H) + MARKER_ROW_H
+
+
+func _on_grid_toggled(pressed: bool) -> void:
+	_show_grid = pressed
+	if _timeline:
+		_timeline.queue_redraw()
+
+
+func _on_snap_toggled(pressed: bool) -> void:
+	_snap_enabled = pressed
+	if _snap_step_opt:
+		_snap_step_opt.disabled = not pressed
+
+
+func _on_snap_step_selected(idx: int) -> void:
+	var meta = _snap_step_opt.get_item_metadata(idx)
+	if meta != null:
+		_snap_step = maxf(float(meta), 0.01)
+	if _timeline:
+		_timeline.queue_redraw()
+
+
+func _snap_time(t: float) -> float:
+	if not _snap_enabled or _snap_step <= 0.0:
+		return maxf(0.0, t)
+	return maxf(0.0, roundf(t / _snap_step) * _snap_step)
+
+
 func _resize_timeline() -> void:
 	if _timeline == null:
 		return
@@ -451,20 +513,22 @@ func _resize_timeline() -> void:
 		var panel_sb := _timeline_scroll.get_theme_stylebox(&"panel")
 		if panel_sb:
 			avail -= panel_sb.get_minimum_size()
+	_lane_h = LANE_H_MIN
+	var content_h := _tracks_top() + tracks * _lane_h + LANE_PAD_BOTTOM
 	if avail.x <= 1.0 or avail.y <= 1.0:
-		_lane_h = LANE_H_MIN
-		_timeline.custom_minimum_size = Vector2(content_w, RULER_H + tracks * _lane_h + LANE_PAD_BOTTOM)
+		_timeline.custom_minimum_size = Vector2(content_w, content_h)
 		return
 
-	# Compact fixed lane height (Animation-track-like). Height follows content only —
-	# never stretch the Control to fill the dock (that reads as huge empty track rows).
-	_lane_h = LANE_H_MIN
-	var content_h := RULER_H + tracks * _lane_h + LANE_PAD_BOTTOM
-	var new_min := Vector2(maxf(content_w, avail.x), content_h)
+	# Tracks view fills dock height; lane rows stay compact (empty canvas below lanes).
+	var fill_h := maxf(content_h, avail.y)
+	var new_min := Vector2(maxf(content_w, avail.x), fill_h)
 	if new_min != _timeline.custom_minimum_size:
 		_timeline.custom_minimum_size = new_min
 		_timeline_scroll.get_combined_minimum_size()
 		_timeline_scroll.queue_sort()
+	# Keep canvas at least viewport-tall even if min size already matched.
+	if _timeline.size.y < fill_h - 0.5:
+		_timeline.custom_minimum_size = Vector2(new_min.x, fill_h)
 
 
 func new_sequence() -> void:
@@ -575,7 +639,7 @@ func _on_animation_import(packed_scene: PackedScene, scene_path: String, ap_path
 
 	var clip := SequenceClip.new()
 	clip.id = StringName("anim_%s_%d" % [String(animation_name), Time.get_ticks_msec()])
-	clip.start = _player.get_playhead() if _player else 0.0
+	clip.start = _snap_time(_player.get_playhead() if _player else 0.0)
 	clip.length = maxf(length, 0.05)
 	clip.packed_scene = packed_scene
 	clip.animation_name = animation_name
@@ -614,7 +678,7 @@ func add_marker_at_playhead() -> void:
 		return
 	var m := SequenceMarker.new()
 	m.id = StringName("m_%d" % Time.get_ticks_msec())
-	m.time = _player.get_playhead() if _player else 0.0
+	m.time = _snap_time(_player.get_playhead() if _player else 0.0)
 	m.label = String(m.id)
 	_sequence.markers.append(m)
 	_selected_marker = m
@@ -772,14 +836,23 @@ func _on_timeline_draw() -> void:
 	c.draw_string(font, Vector2(10, tracks_ty), "Tracks", HORIZONTAL_ALIGNMENT_LEFT, HEADER_W - 16, small_size, f_sec)
 	c.draw_line(Vector2(HEADER_W, 0), Vector2(HEADER_W, c.size.y), grid, 1.0)
 
+	# Marker / section name row under the time ruler (labels live here, not on the ruler).
+	var marker_top := float(RULER_H)
+	var tracks_top := _tracks_top()
+	c.draw_rect(Rect2(0, marker_top, c.size.x, MARKER_ROW_H), bg2.lerp(bg3, 0.35))
+	c.draw_rect(Rect2(0, marker_top, HEADER_W, MARKER_ROW_H), bg2)
+	var marker_lbl_ty := marker_top + (MARKER_ROW_H - font.get_height(small_size)) * 0.5 + font.get_ascent(small_size)
+	c.draw_string(font, Vector2(10, marker_lbl_ty), "Markers", HORIZONTAL_ALIGNMENT_LEFT, HEADER_W - 16, small_size, f_sec)
+	c.draw_line(Vector2(0, tracks_top), Vector2(c.size.x, tracks_top), h_line if h_line.a > 0.01 else grid, 1.0)
+
 	if _sequence == null:
-		c.draw_string(font, Vector2(HEADER_W + 12, RULER_H + 28), "New Sequence to begin", HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, font_dim)
+		c.draw_string(font, Vector2(HEADER_W + 12, tracks_top + 28), "New Sequence to begin", HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, font_dim)
 		return
 
 	var lane_h := _lane_h
 	var lane_count := maxi(_sequence.tracks.size(), 1)
 	for i in lane_count:
-		var y := RULER_H + i * lane_h
+		var y := tracks_top + i * lane_h
 		var lane_bg := bg2 if i % 2 == 0 else bg
 		var track: SequenceTrack = _sequence.tracks[i] if i < _sequence.tracks.size() else null
 		if track and track.muted:
@@ -802,12 +875,30 @@ func _on_timeline_draw() -> void:
 			if clip:
 				_draw_clip(c, clip, track, y, font, small_size)
 
-	var content_bottom := RULER_H + lane_count * lane_h
+	var content_bottom := tracks_top + lane_count * lane_h
 	if content_bottom < c.size.y:
 		c.draw_rect(Rect2(0, content_bottom, c.size.x, c.size.y - content_bottom), bg.darkened(0.06))
 		c.draw_line(Vector2(HEADER_W, content_bottom), Vector2(HEADER_W, c.size.y), grid, 1.0)
 
-	# Markers: Animation editor style — soft α line + ruler flag/label (not bright full-height bars).
+	# Vertical grid across the full tracks canvas (toggleable).
+	if _show_grid:
+		var grid_step := _snap_step if _snap_enabled else minor_step
+		grid_step = maxf(grid_step, 0.01)
+		# Thin out when zoomed out so lines stay readable.
+		while grid_step * _px_per_sec < 6.0:
+			grid_step *= 2.0
+		var gt := 0.0
+		var grid_end := maxf(dur, (c.size.x - HEADER_W) / _px_per_sec) + grid_step
+		var gcol := v_sec
+		gcol.a = minf(gcol.a, 0.45)
+		while gt <= grid_end + 0.0001:
+			var gx := HEADER_W + gt * _px_per_sec
+			if gx > c.size.x:
+				break
+			c.draw_line(Vector2(gx, tracks_top), Vector2(gx, c.size.y), gcol, 1.0)
+			gt += grid_step
+
+	# Markers: soft track line + flag on ruler + name in marker row.
 	for m in _sequence.markers:
 		if m == null:
 			continue
@@ -900,11 +991,12 @@ func _draw_header_btn(
 func _draw_marker(c: Control, m: SequenceMarker, font: Font, font_size: int, accent: Color, font_col: Color, bg: Color) -> void:
 	var mx := HEADER_W + m.time * _px_per_sec
 	var selected_m := m == _selected_marker
+	var tracks_top := _tracks_top()
 	# Soft track overlay (Godot Animation marker_color.a ≈ 0.2).
 	var line_col := accent if selected_m else _theme_color(&"font_color", &"Editor", Color(0.75, 0.75, 0.78))
 	line_col.a = 0.35 if selected_m else 0.18
-	c.draw_line(Vector2(mx, RULER_H), Vector2(mx, c.size.y), line_col, 1.0)
-	# Ruler flag + label (Animation marker chrome lives in the timeline header).
+	c.draw_line(Vector2(mx, tracks_top), Vector2(mx, c.size.y), line_col, 1.0)
+	# Ruler flag only (names live in the marker row below).
 	var flag := accent if selected_m else _theme_color(&"font_color", &"Editor", Color(0.8, 0.8, 0.82))
 	flag.a = 1.0 if selected_m else 0.85
 	c.draw_colored_polygon(PackedVector2Array([
@@ -913,17 +1005,19 @@ func _draw_marker(c: Control, m: SequenceMarker, font: Font, font_size: int, acc
 		Vector2(mx, 8),
 	]), flag)
 	c.draw_line(Vector2(mx, 8), Vector2(mx, RULER_H - 1), flag, 1.0)
+	# Name in dedicated marker row.
 	var mlabel := m.label if not m.label.is_empty() else String(m.id)
-	var ty := (RULER_H - font.get_height(font_size)) * 0.5 + font.get_ascent(font_size)
-	# Outline for readability (Animation marker label outline).
+	var ty := float(RULER_H) + (MARKER_ROW_H - font.get_height(font_size)) * 0.5 + font.get_ascent(font_size)
 	var outline := bg
 	outline.a = 0.9
 	for ox in [-1, 0, 1]:
 		for oy in [-1, 0, 1]:
 			if ox == 0 and oy == 0:
 				continue
-			c.draw_string(font, Vector2(mx + 6 + ox, ty + oy), mlabel, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, outline)
-	c.draw_string(font, Vector2(mx + 6, ty), mlabel, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, font_col if selected_m else flag)
+			c.draw_string(font, Vector2(mx + 4 + ox, ty + oy), mlabel, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, outline)
+	c.draw_string(font, Vector2(mx + 4, ty), mlabel, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, font_col if selected_m else flag)
+	# Tick from ruler into marker row.
+	c.draw_line(Vector2(mx, RULER_H), Vector2(mx, tracks_top), flag, 1.0)
 
 
 func _draw_clip(c: Control, clip: SequenceClip, track: SequenceTrack, y: float, font: Font, font_size: int) -> void:
@@ -1019,12 +1113,13 @@ func _on_timeline_gui_input(event: InputEvent) -> void:
 func _on_press(pos: Vector2) -> void:
 	if _sequence == null:
 		return
-	if pos.x < HEADER_W and pos.y >= RULER_H:
-		var ti := int((pos.y - RULER_H) / _lane_h)
+	var tracks_top := _tracks_top()
+	if pos.x < HEADER_W and pos.y >= tracks_top:
+		var ti := int((pos.y - tracks_top) / _lane_h)
 		if ti >= 0 and ti < _sequence.tracks.size():
 			_selected_track = _sequence.tracks[ti]
-			var solo_r := _header_solo_rect(RULER_H + ti * _lane_h, _lane_h)
-			var mute_r := _header_mute_rect(RULER_H + ti * _lane_h, _lane_h)
+			var solo_r := _header_solo_rect(tracks_top + ti * _lane_h, _lane_h)
+			var mute_r := _header_mute_rect(tracks_top + ti * _lane_h, _lane_h)
 			if mute_r.has_point(pos):
 				_selected_track.muted = not _selected_track.muted
 			elif solo_r.has_point(pos):
@@ -1037,7 +1132,9 @@ func _on_press(pos: Vector2) -> void:
 		if m == null:
 			continue
 		var mx := HEADER_W + m.time * _px_per_sec
-		if absf(pos.x - mx) <= 6.0:
+		# Hit ruler flag, marker-row label band, or soft track line.
+		var in_marker_band := pos.y >= 0.0 and pos.y <= tracks_top + 2.0
+		if absf(pos.x - mx) <= 6.0 and (in_marker_band or pos.y >= tracks_top):
 			_selected_marker = m
 			_selected_clip = null
 			_drag_mode = "marker"
@@ -1050,7 +1147,7 @@ func _on_press(pos: Vector2) -> void:
 
 	for i in _sequence.tracks.size():
 		var track: SequenceTrack = _sequence.tracks[i]
-		var y := RULER_H + i * _lane_h
+		var y := tracks_top + i * _lane_h
 		if pos.y < y or pos.y > y + _lane_h:
 			continue
 		_selected_track = track
@@ -1094,14 +1191,14 @@ func _on_drag(pos: Vector2) -> void:
 		"clip_move":
 			if _drag_clip:
 				var dt := (pos.x - _drag_origin_x) / _px_per_sec
-				_drag_clip.start = maxf(0.0, _drag_origin_start + dt)
+				_drag_clip.start = _snap_time(maxf(0.0, _drag_origin_start + dt))
 				_timeline.queue_redraw()
 				_refresh_inspector()
 				_mark_dirty()
 		"clip_left":
 			if _drag_clip:
 				var dt := (pos.x - _drag_origin_x) / _px_per_sec
-				var new_start := maxf(0.0, _drag_origin_start + dt)
+				var new_start := _snap_time(maxf(0.0, _drag_origin_start + dt))
 				var end_t := _drag_origin_start + _drag_origin_length
 				_drag_clip.start = minf(new_start, end_t - 0.05)
 				_drag_clip.length = end_t - _drag_clip.start
@@ -1111,14 +1208,15 @@ func _on_drag(pos: Vector2) -> void:
 		"clip_right":
 			if _drag_clip:
 				var dt := (pos.x - _drag_origin_x) / _px_per_sec
-				_drag_clip.length = maxf(0.05, _drag_origin_length + dt)
+				var end_t := _snap_time(maxf(0.05, _drag_origin_start + _drag_origin_length + dt))
+				_drag_clip.length = maxf(0.05, end_t - _drag_clip.start)
 				_timeline.queue_redraw()
 				_refresh_inspector()
 				_mark_dirty()
 		"marker":
 			if _drag_marker:
 				var dt := (pos.x - _drag_origin_x) / _px_per_sec
-				_drag_marker.time = maxf(0.0, _drag_origin_time + dt)
+				_drag_marker.time = _snap_time(maxf(0.0, _drag_origin_time + dt))
 				_timeline.queue_redraw()
 				_refresh_inspector()
 				_mark_dirty()
@@ -1126,7 +1224,7 @@ func _on_drag(pos: Vector2) -> void:
 
 func _scrub_to(x: float) -> void:
 	_ensure_player()
-	var t := maxf(0.0, (x - HEADER_W) / _px_per_sec)
+	var t := _snap_time(maxf(0.0, (x - HEADER_W) / _px_per_sec))
 	if _sequence:
 		t = minf(t, _sequence.duration)
 	_reattach_player_to_scene()
